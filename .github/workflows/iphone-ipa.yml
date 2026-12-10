@@ -1,0 +1,22 @@
+name: LiquidMusic IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/iphone-ipa.yml'
+      - 'LiquidMusic-iOS.zip'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q LiquidMusic-iOS.zip -d source
+      - run: bash source/LiquidMusic-iOS/IPA-olustur.command
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiquidMusic-iPhone
+          path: source/LiquidMusic-iOS/LiquidMusic.ipa
+          if-no-files-found: error
