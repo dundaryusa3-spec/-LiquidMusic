@@ -1,4 +1,4 @@
-name: SosyMix IPA
+name: SosyMix IPA Fast Build
 
 on:
   workflow_dispatch:
@@ -7,23 +7,41 @@ on:
       - 'SosyMix-*.zip'
       - '.github/workflows/iphone-ipa.yml'
 
+concurrency:
+  group: sosymix-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 25
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Import latest source
+      - name: Import source
         run: |
           ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
           test -n "$ZIP"
           rm -rf source
           unzip -q "$ZIP" -d source
+
+      - name: Xcode version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/ios-dd
+            ~/Library/Caches/org.swift.swiftpm
+          key: sosymix-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            sosymix-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
 
       - name: Build IPA
         run: bash source/LiquidMusic-iOS/IPA-olustur.command
@@ -32,4 +50,5 @@ jobs:
         with:
           name: SosyMix-iPhone
           path: source/LiquidMusic-iOS/LiquidMusic.ipa
+          compression-level: 0
           if-no-files-found: error
