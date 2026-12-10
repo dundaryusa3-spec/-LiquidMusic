@@ -1,10 +1,10 @@
-name: Kumone IPA
+name: SosyMix IPA
 on:
   workflow_dispatch:
   push:
     paths:
       - '.github/workflows/iphone-ipa.yml'
-      - 'Kumone-iOS-fixed.zip'
+      - 'SosyMix-iOS.zip'
 permissions:
   contents: read
 jobs:
@@ -13,10 +13,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q Kumone-iOS-fixed.zip -d source
+      - run: unzip -q SosyMix-iOS.zip -d source
       - run: bash source/LiquidMusic-iOS/IPA-olustur.command
       - uses: actions/upload-artifact@v4
         with:
-          name: Kumone-iPhone
+          name: SosyMix-iPhone
           path: source/LiquidMusic-iOS/LiquidMusic.ipa
           if-no-files-found: error
