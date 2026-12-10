@@ -1,24 +1,40 @@
 name: SosyMix IPA
+
 on:
   workflow_dispatch:
   push:
     paths:
-      - '.github/workflows/iphone-ipa.yml'
       - 'SosyMix-*.zip'
+      - 'source/**'
+      - '.github/workflows/iphone-ipa.yml'
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 25
+
     steps:
       - uses: actions/checkout@v4
-      - name: Extract source
+
+      - name: Import source
         run: |
-          ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
-          test -n "$ZIP"
-          unzip -q "$ZIP" -d source
-      - run: bash source/LiquidMusic-iOS/IPA-olustur.command
+          if [ ! -d source/LiquidMusic-iOS ]; then
+            ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
+            test -n "$ZIP"
+            unzip -q "$ZIP" -d source
+            git config user.name "SosyMix Bot"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add source
+            git commit -m "Import SosyMix source code"
+            git push
+          fi
+
+      - name: Build IPA
+        run: bash source/LiquidMusic-iOS/IPA-olustur.command
+
       - uses: actions/upload-artifact@v4
         with:
           name: SosyMix-iPhone
