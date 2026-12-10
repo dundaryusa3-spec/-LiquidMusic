@@ -4,7 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/iphone-ipa.yml'
-      - 'SosyMix-iOS.zip'
+      - 'SosyMix-*.zip'
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q SosyMix-iOS.zip -d source
+      - name: Extract source
+        run: |
+          ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
+          test -n "$ZIP"
+          unzip -q "$ZIP" -d source
       - run: bash source/LiquidMusic-iOS/IPA-olustur.command
       - uses: actions/upload-artifact@v4
         with:
