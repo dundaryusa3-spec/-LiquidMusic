@@ -5,7 +5,6 @@ on:
   push:
     paths:
       - 'SosyMix-*.zip'
-      - 'source/**'
       - '.github/workflows/iphone-ipa.yml'
 
 permissions:
@@ -19,18 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Import source
+      - name: Import latest source
         run: |
-          if [ ! -d source/LiquidMusic-iOS ]; then
-            ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
-            test -n "$ZIP"
-            unzip -q "$ZIP" -d source
-            git config user.name "SosyMix Bot"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add source
-            git commit -m "Import SosyMix source code"
-            git push
-          fi
+          ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
+          test -n "$ZIP"
+          rm -rf source
+          unzip -q "$ZIP" -d source
 
       - name: Build IPA
         run: bash source/LiquidMusic-iOS/IPA-olustur.command
