@@ -16,6 +16,7 @@
 #   KUMONE_TEAM_ID   Apple Developer team ID (required unless
 #                    ios/Config/TestFlight.local.xcconfig sets DEVELOPMENT_TEAM)
 #   KUMONE_BUNDLE_ID   Override the bundle ID with the registered App ID.
+#                      Enable MusicKit for that explicit App ID in Apple Developer.
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH
 #                    App Store Connect API key, used for automatic provisioning
 #                    and for --upload. Without it Xcode's signed-in account is used.
@@ -88,6 +89,30 @@ xcodebuild archive \
   "${SIGNING[@]}" \
   MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
   | tail -20
+
+# Confirm Xcode archived the app under the same explicit App ID it will export.
+APP="$ARCHIVE/Products/Applications/KumoneIOS.app"
+PROFILE="$APP/embedded.mobileprovision"
+if [ ! -f "$PROFILE" ]; then
+  echo "error: the signed archive is missing its embedded provisioning profile" >&2
+  exit 2
+fi
+codesign --verify --strict "$APP"
+VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sosymix-signing.XXXXXXXX")"
+trap 'rm -rf "$VERIFY_DIR"' EXIT
+security cms -D -i "$PROFILE" -o "$VERIFY_DIR/profile.plist"
+codesign -d --entitlements :- "$APP" > "$VERIFY_DIR/entitlements.plist"
+PLISTBUDDY=/usr/libexec/PlistBuddy
+SIGNED_BUNDLE_ID="$("$PLISTBUDDY" -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+PROFILE_TEAM="$("$PLISTBUDDY" -c 'Print :TeamIdentifier:0' "$VERIFY_DIR/profile.plist")"
+PROFILE_APP_ID="$("$PLISTBUDDY" -c 'Print :Entitlements:application-identifier' "$VERIFY_DIR/profile.plist")"
+SIGNED_APP_ID="$("$PLISTBUDDY" -c 'Print :application-identifier' "$VERIFY_DIR/entitlements.plist")"
+if [ "$PROFILE_TEAM" != "$TEAM_ID" ] || [ "$PROFILE_APP_ID" != "$SIGNED_APP_ID" ] ||
+   [ "${SIGNED_APP_ID#*.}" != "$SIGNED_BUNDLE_ID" ]; then
+  echo "error: archive, signing team, and explicit provisioning App ID do not match" >&2
+  exit 2
+fi
+echo "==> Verified signed App ID $SIGNED_APP_ID. MusicKit catalog access must be verified on device."
 
 DESTINATION=export
 [ "$UPLOAD" -eq 1 ] && DESTINATION=upload

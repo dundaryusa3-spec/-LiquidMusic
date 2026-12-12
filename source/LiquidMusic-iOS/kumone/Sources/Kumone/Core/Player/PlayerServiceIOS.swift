@@ -1224,6 +1224,11 @@ final class PlayerService: ObservableObject {
             do {
                 let candidate = try await MusicAPI.songURLRetrying(ids: [track.id], level: level).first
                 if data == nil { data = candidate }
+                if candidate?.code == -460 {
+                    sourceNetworkRefusal = true
+                    lastRefusalCode = -460
+                    break
+                }
                 if let candidate, let raw = candidate.url, Self.streamURL(raw) != nil {
                     data = candidate
                     if candidate.freeTrialInfo == nil { break }
@@ -1253,6 +1258,13 @@ final class PlayerService: ObservableObject {
         } else if let code = data?.code, code != 200 {
             lastRefusalCode = code
         }
+
+        if sourceNetworkRefusal,
+           let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
+            return
+        }
+        guard generation == resolveGeneration, isPlaying else { return }
 
         // Before presenting Source Rescue, look for a full cached copy from
         // the same provider. A different provider requires confirmation.
@@ -1292,6 +1304,24 @@ final class PlayerService: ObservableObject {
         appleTransport = false
         appleMeterURL = nil
         appleTempo = 0
+    }
+
+    private func playExactLocalAppleCopy(_ track: Track, catalogID: String, generation: Int, resumeAt: TimeInterval) async -> Bool {
+        guard generation == resolveGeneration, isPlaying,
+              let local = MPMediaQuery.songs().items?.first(where: {
+                  $0.playbackStoreID == catalogID && !$0.isCloudItem && !$0.hasProtectedAsset && $0.assetURL != nil
+              }),
+              let url = local.assetURL else { return false }
+        let asset = AVURLAsset(url: url)
+        guard (try? await asset.load(.isPlayable)) == true,
+              generation == resolveGeneration, isPlaying else { return false }
+        let result = await installResolvedAsset(asset, for: track, generation: generation,
+                                               durationMS: track.durationMS, resumeAt: resumeAt)
+        guard case .loaded = result, generation == resolveGeneration else { return false }
+        appleAccessFailure = false
+        appleFailure = nil
+        unblockSource = "On-device Music Library"
+        return true
     }
 
     private func resolveAppleProvider(_ track: Track, generation: Int, resumeAt: Double, mediaPlayerRetry: Bool = false) async -> Bool {
@@ -1439,6 +1469,10 @@ final class PlayerService: ObservableObject {
                             appleAccessFailure = catalogTokenFailed
                                 && failure.domain == "MPMusicPlayerControllerErrorDomain" && failure.code == 6
                             appleFailure = "\(catalogStartError); MediaPlayer: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
+                            if appleAccessFailure, let id = resolvedCatalogID,
+                               await playExactLocalAppleCopy(track, catalogID: id, generation: generation, resumeAt: resumeAt) {
+                                return true
+                            }
                             return false
                         }
                         throw error
