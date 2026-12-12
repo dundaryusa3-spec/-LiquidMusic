@@ -5,6 +5,13 @@ import SwiftUI
 import UIKit
 
 final class SosyAppleAccountBridge: NSObject, SosyAppleAccountNative {
+    override init() {
+        super.init()
+        SosyAppleAccountSheet.verifyCredential { status in
+            SosyAppleAccount.shared.updateSignedIn(value: status)
+        }
+    }
+
     func open() {
         DispatchQueue.main.async {
             guard let window = UIApplication.shared.connectedScenes
@@ -66,7 +73,7 @@ private struct SosyAppleAccountSheet: View {
             }
             .navigationTitle("Sosy Account")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { restore() }
+            .onAppear { Self.verifyCredential { update($0) } }
         }
     }
 
@@ -76,16 +83,19 @@ private struct SosyAppleAccountSheet: View {
          kSecAttrAccount as String: "apple-user"]
     }
 
-    private func restore() {
+    fileprivate static func verifyCredential(_ completion: @escaping (Bool) -> Void) {
         var request = Self.query
         request[kSecReturnData as String] = true
         var value: CFTypeRef?
         guard SecItemCopyMatching(request as CFDictionary, &value) == errSecSuccess,
-              let data = value as? Data, let id = String(data: data, encoding: .utf8) else { return }
+              let data = value as? Data, let id = String(data: data, encoding: .utf8) else {
+            completion(false)
+            return
+        }
         ASAuthorizationAppleIDProvider().getCredentialState(forUserID: id) { state, _ in
             DispatchQueue.main.async {
                 if state == .revoked || state == .notFound { SecItemDelete(Self.query as CFDictionary) }
-                update(state == .authorized)
+                completion(state == .authorized)
             }
         }
     }

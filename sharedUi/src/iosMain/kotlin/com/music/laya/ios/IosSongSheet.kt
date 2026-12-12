@@ -263,6 +263,7 @@ internal fun IosSongInfoPage(song: Song, palette: ArtworkPalette, onBack: () -> 
         }
         Text("Playback Details", Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleSmall)
+        InfoRow("Status", IosPlayer.playbackStatusFor(song.videoId) ?: "Not playing", palette)
         InfoRow("Source", playback?.sourceName ?: "Not reported", palette)
         InfoRow("Current playback", measured ?: "Not reported", palette)
         InfoRow("Source format", playback?.claimed?.summary ?: "Not reported", palette)
