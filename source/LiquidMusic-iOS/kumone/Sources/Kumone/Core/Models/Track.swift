@@ -41,6 +41,8 @@ struct Track: Codable, Hashable, Identifiable {
     let id: Int
     var appleCatalogID: String?
     var appleLibraryID: UInt64?
+    var commonsAudioURL: URL?
+    var commonsPageID: Int?
     let name: String
     let artists: [ArtistRef]
     let album: AlbumRef
@@ -62,6 +64,18 @@ struct Track: Codable, Hashable, Identifiable {
     var subtitle: String? { transNames.first ?? alias.first }
 
     #if os(iOS)
+    var isSupportedIOSSource: Bool {
+        appleCatalogID != nil || appleLibraryID != nil ||
+            (commonsAudioURL.map(CommonsAudioCatalog.isPlayableURL) == true && commonsPageID != nil)
+    }
+
+    init(commonsPageID: Int, audio: URL, title: String, artist: String) {
+        self.init(appleID: Int.min + commonsPageID, catalog: nil, library: nil,
+                  title: title, artist: artist, albumTitle: "Wikimedia Commons", artwork: nil, milliseconds: 0)
+        self.commonsPageID = commonsPageID
+        commonsAudioURL = audio
+    }
+
     init(appleID: Int, catalog: String?, library: UInt64?, title: String, artist: String,
          albumTitle: String, artwork: String?, milliseconds: Int) {
         id = appleID; appleCatalogID = catalog; appleLibraryID = library
@@ -73,7 +87,7 @@ struct Track: Codable, Hashable, Identifiable {
     #endif
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, appleCatalogID, appleLibraryID
+        case id, name, appleCatalogID, appleLibraryID, commonsAudioURL, commonsPageID
         case ar, artists
         case al, album
         case dt, duration
@@ -85,6 +99,8 @@ struct Track: Codable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appleCatalogID = try c.decodeIfPresent(String.self, forKey: .appleCatalogID)
         appleLibraryID = try c.decodeIfPresent(UInt64.self, forKey: .appleLibraryID)
+        commonsAudioURL = try c.decodeIfPresent(URL.self, forKey: .commonsAudioURL)
+        commonsPageID = try c.decodeIfPresent(Int.self, forKey: .commonsPageID)
         id = try c.decode(Int.self, forKey: .id)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         artists = (try? c.decode([ArtistRef].self, forKey: .ar))
@@ -111,6 +127,8 @@ struct Track: Codable, Hashable, Identifiable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(appleCatalogID, forKey: .appleCatalogID)
         try c.encodeIfPresent(appleLibraryID, forKey: .appleLibraryID)
+        try c.encodeIfPresent(commonsAudioURL, forKey: .commonsAudioURL)
+        try c.encodeIfPresent(commonsPageID, forKey: .commonsPageID)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encode(artists, forKey: .ar)

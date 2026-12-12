@@ -188,8 +188,6 @@ final class PlayerService: ObservableObject {
         let reason: String?
         let appleCatalogID: String?
         let appleAccessFailure: Bool
-        let sourceNetworkRefusal: Bool
-        let sourceRequiresAccount: Bool
 
         var appleMusicURL: URL? {
             guard let appleCatalogID, UInt64(appleCatalogID) != nil else { return nil }
@@ -201,7 +199,6 @@ final class PlayerService: ObservableObject {
         let track: Track
         let source: String
         let verified: Bool
-        var stream: ResolvedAudioSource? = nil
         var id: String { "\(source):\(track.id)" }
     }
 
@@ -217,7 +214,7 @@ final class PlayerService: ObservableObject {
 
     func selectRescueMatch(_ match: RescueMatch, for rescue: SourceRescue) {
         guard sourceRescue?.id == rescue.id else { return }
-        startPlaying(match.track, resumeAt: match.verified ? rescue.position : 0, selectedStream: match.stream)
+        startPlaying(match.track, resumeAt: match.verified ? rescue.position : 0)
     }
 
     func findRescueMatches(for rescue: SourceRescue) async -> [RescueMatch] {
@@ -225,29 +222,11 @@ final class PlayerService: ObservableObject {
         let track = rescue.track
         let keyword = AudioSourceTrackMatcher.keyword(for: track)
         async let apple = try? AppleCatalogLookup.search(keyword)
-        let canSearchNetEase = !rescue.sourceRequiresAccount && !rescue.sourceNetworkRefusal
-        async let netease = canSearchNetEase ? (try? MusicAPI.search(keyword, type: .songs, limit: 12)) : nil
-        var enabledSources = SettingsManager.shared.enableUnblock ? SettingsManager.shared.enabledAudioSourceIDs : []
-        if rescue.sourceRequiresAccount || rescue.sourceNetworkRefusal {
-            enabledSources.formIntersection([.audius])
-        } else if track.appleCatalogID != nil || track.appleLibraryID != nil {
-            enabledSources.remove(.pyncmd)
-        }
-        let providerIDs = enabledSources
-        async let alternative = UnblockService.resolve(track, enabledSources: providerIDs, excluding: [])
         var matches: [RescueMatch] = []
-        for result in await apple ?? [] {
+        for result in (try? await AppleCatalogLookup.search(keyword)) ?? [] {
             guard !rescue.appleAccessFailure, let candidate = result.track, candidate.id != track.id else { continue }
             let verified = Self.rescueMatches(track: track, candidate: candidate)
             matches.append(RescueMatch(track: candidate, source: "Apple Music", verified: verified))
-        }
-        for candidate in (await netease)?.songs ?? [] where !rescue.sourceRequiresAccount
-            && !rescue.sourceNetworkRefusal && candidate.id != track.id {
-            let verified = Self.rescueMatches(track: track, candidate: candidate)
-            matches.append(RescueMatch(track: candidate, source: "NetEase Cloud Music", verified: verified))
-        }
-        if let stream = (await alternative).source {
-            matches.append(RescueMatch(track: track, source: stream.displayName, verified: false, stream: stream))
         }
         guard sourceRescue?.id == rescue.id, !Task.isCancelled else { return [] }
         return matches.sorted { $0.verified && !$1.verified }
@@ -415,8 +394,6 @@ final class PlayerService: ObservableObject {
     private var appleFailure: String?
     private var appleCatalogIDForRescue: String?
     private var appleAccessFailure = false
-    private var sourceNetworkRefusal = false
-    private var sourceRequiresAccount = false
     private var appleAttempt = -1
     private let applePlayer = MPMusicPlayerController.applicationQueuePlayer
     private var applePlaybackTime: TimeInterval {
@@ -616,13 +593,14 @@ final class PlayerService: ObservableObject {
     ///   playing an ad-hoc selection (search results, a single track) omit it.
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
               context: PlayContext? = nil) {
+        let tracks = tracks.filter(\.isSupportedIOSSource)
         guard !tracks.isEmpty else { return }
         if let context { recordRecent(context) }
         isFMMode = false
         queue = tracks
         self.source = source
         playNextList.removeAll()
-        let startTrack = track ?? tracks[0]
+        let startTrack = tracks.first { $0.id == track?.id } ?? tracks[0]
         if shuffleEnabled {
             reshuffle(keeping: startTrack)
             currentIndex = 0
@@ -644,6 +622,7 @@ final class PlayerService: ObservableObject {
 
     /// Insert a track right after the current one.
     func addToPlayNext(_ track: Track, playNow: Bool = false) {
+        guard track.isSupportedIOSSource else { return }
         playNextList.append(track)
         if playNow || currentTrack == nil {
             advanceToNext(userInitiated: true)
@@ -1013,8 +992,8 @@ final class PlayerService: ObservableObject {
     // MARK: - Source resolution
 
     private func startPlaying(_ track: Track,
-                              localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0,
-                              selectedStream: ResolvedAudioSource? = nil) {
+                              localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
+        guard track.isSupportedIOSSource else { return }
         cancelCrossfade()
         stopAppleTransport()
         SettingsManager.shared.updateSmartBass(level: nil)
@@ -1039,8 +1018,6 @@ final class PlayerService: ObservableObject {
         sourceRescue = nil
         appleCatalogIDForRescue = track.appleCatalogID
         appleAccessFailure = false
-        sourceNetworkRefusal = false
-        sourceRequiresAccount = false
         stallCheck?.cancel()
         lyricPreparation?.cancel()
         currentTrack = track
@@ -1074,13 +1051,7 @@ final class PlayerService: ObservableObject {
         }
         Task {
             guard generation == resolveGeneration, isPlaying else { return }
-            if let selectedStream {
-                currentUnblockSourceID = selectedStream.id
-                unblockSource = selectedStream.displayName
-                _ = await loadResolvedURL(track, url: selectedStream.url, durationMS: nil, generation: generation, resumeAt: resumeAt)
-            } else {
-                await resolveAndLoad(track, generation: generation, localLease: localLease, resumeAt: resumeAt)
-            }
+            await resolveAndLoad(track, generation: generation, localLease: localLease, resumeAt: resumeAt)
         }
     }
 
@@ -1101,164 +1072,18 @@ final class PlayerService: ObservableObject {
                                 localLease: OfflinePlaybackLease? = nil,
                                 skipsLocalCopies: Bool = false,
                                 resumeAt: TimeInterval = 0) async {
-        let quality = SettingsManager.shared.audioQuality.rawValue
-        let allowsUnblock = false
-        let cacheEnabled = SettingsManager.shared.enableAudioCache && !skipsLocalCopies
+        guard generation == resolveGeneration, isPlaying, track.isSupportedIOSSource else { return }
         lastResolveFailure = nil
         lastRefusalCode = nil
         if appleAttempt != generation { appleFailure = nil }
-
-        if track.appleCatalogID != nil || track.appleLibraryID != nil {
-            if await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt) { return }
-            guard generation == resolveGeneration, isPlaying else { return }
-            guard generation == resolveGeneration, isPlaying else { return }
-            handleUnplayable(track)
+        if let url = track.commonsAudioURL, CommonsAudioCatalog.isPlayableURL(url) {
+            unblockSource = "Wikimedia Commons"
+            _ = await loadResolvedURL(track, url: url, durationMS: nil, generation: generation, resumeAt: resumeAt)
             return
         }
-
-        // A downloaded copy beats the network, and is all there is without one.
-        if !skipsLocalCopies, let lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease) {
-            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
-            return
-        }
-        guard generation == resolveGeneration else { return }
-
-        if cacheEnabled {
-            do {
-                // A copy from a third-party source is not played ahead of
-                // the service: it was cached when the service once refused
-                // the song, often for a moment, and would otherwise stand in
-                // for it from then on. It is still played below, once the
-                // service refuses again.
-                if let cached = try await AudioCache.shared.entry(
-                    for: track.id,
-                    requestedQuality: quality,
-                    allowsUnblock: false
-                ) {
-                    guard generation == resolveGeneration else { return }
-                    let lease = await AudioCache.shared.retain(cached)
-                    guard generation == resolveGeneration else {
-                        releaseAudioCacheLease(lease)
-                        return
-                    }
-                    servedQuality = cached.metadata.servedQuality
-                    if case .unblock(let source) = cached.metadata.source {
-                        unblockSource = source
-                    }
-                    _ = await installResolvedAsset(
-                        AVURLAsset(url: cached.fileURL),
-                        for: track,
-                        generation: generation,
-                        durationMS: nil,
-                        cacheLease: lease,
-                        resumeAt: resumeAt
-                    )
-                    return
-                }
-            } catch {
-                print("Audio cache lookup failed: \(error)")
-            }
-        }
-
-        // Without a network, the cache is the last place to look.
+        if await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt) { return }
         guard generation == resolveGeneration, isPlaying else { return }
-
-        if usesOfflineQueue {
-            if cacheEnabled, await loadFallbackCache(for: track, generation: generation, allowsUnblock: allowsUnblock, resumeAt: resumeAt) { return }
-            guard generation == resolveGeneration else { return }
-            unavailableOffline(track, generation: generation)
-            return
-        }
-
-        var data: SongURLData?
-        var requestedLevels: Set<String> = []
-        for level in [quality, AudioQuality.lossless.rawValue, AudioQuality.exhigh.rawValue, AudioQuality.standard.rawValue]
-        where requestedLevels.insert(level).inserted {
-            guard generation == resolveGeneration, !Task.isCancelled, isPlaying else { return }
-            do {
-                let candidate = try await MusicAPI.songURLRetrying(ids: [track.id], level: level).first
-                if data == nil { data = candidate }
-                if candidate?.code == 301 {
-                    lastRefusalCode = 301
-                    sourceRequiresAccount = true
-                    break
-                }
-                if candidate?.code == -460 {
-                    sourceNetworkRefusal = true
-                    lastRefusalCode = -460
-                    break
-                }
-                if let candidate, let raw = candidate.url, Self.streamURL(raw) != nil {
-                    data = candidate
-                    if candidate.freeTrialInfo == nil { break }
-                }
-            } catch {
-                guard generation == resolveGeneration, !Task.isCancelled else { return }
-                lastResolveFailure = error.localizedDescription
-                Self.resolveLog.error("Playback URL for \(track.id) failed: \(String(describing: error))")
-                if let apiError = error as? MusicAPIError {
-                    switch apiError {
-                    case .needLogin, .http(401):
-                        sourceRequiresAccount = true
-                    default:
-                        break
-                    }
-                    if sourceRequiresAccount { break }
-                }
-                if let apiError = error as? MusicAPIError,
-                   case .business(let code, let message) = apiError,
-                   code == -460 || message?.contains("网络环境存在风险") == true {
-                    sourceNetworkRefusal = true
-                    break
-                }
-                if ConnectivityFailure.matches(error),
-                   let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
-                    await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
-                    return
-                }
-            }
-        }
-        guard generation == resolveGeneration else { return }
-
-        var resolvedURL: URL?
-        if let urlString = data?.url {
-            resolvedURL = Self.streamURL(urlString)
-        } else if let code = data?.code, code != 200 {
-            lastRefusalCode = code
-        }
-
-        if sourceNetworkRefusal || sourceRequiresAccount,
-           let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
-            await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
-            return
-        }
-        guard generation == resolveGeneration, isPlaying else { return }
-
-        // Before presenting Source Rescue, look for a full cached copy from
-        // the same provider. A different provider requires confirmation.
-        if resolvedURL == nil || data?.freeTrialInfo != nil, cacheEnabled,
-           await loadFallbackCache(for: track, generation: generation, allowsUnblock: allowsUnblock, resumeAt: resumeAt) {
-            return
-        }
-        guard generation == resolveGeneration else { return }
-
-
-        guard let url = resolvedURL, data?.freeTrialInfo == nil else {
-            handleUnplayable(track)
-            return
-        }
-
-        servedQuality = data?.level
-        _ = await loadResolvedURL(track, url: url, durationMS: data?.time, generation: generation, resumeAt: resumeAt)
-    }
-
-    private static func streamURL(_ raw: String) -> URL? {
-        guard var components = URLComponents(string: raw),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host, !host.isEmpty else { return nil }
-        components.scheme = "https"
-        return components.url
+        handleUnplayable(track)
     }
 
     private func stopAppleTransport() {
@@ -1461,8 +1286,7 @@ final class PlayerService: ObservableObject {
         NowPlayingManager.shared.updateElapsed(position, rate: 0)
         persistState()
         sourceRescue = SourceRescue(track: track, position: position, reason: reason,
-                                  appleCatalogID: appleCatalogIDForRescue, appleAccessFailure: appleAccessFailure,
-                                  sourceNetworkRefusal: sourceNetworkRefusal, sourceRequiresAccount: sourceRequiresAccount)
+                                  appleCatalogID: appleCatalogIDForRescue, appleAccessFailure: appleAccessFailure)
         showNowPlaying = true
     }
 
@@ -1474,8 +1298,8 @@ final class PlayerService: ObservableObject {
         resumeAt: TimeInterval = 0,
         directPlayback: Bool = false
     ) async -> ResolvedURLLoadResult {
-        // Skip a CDN host that just failed to connect (see CDNHost).
-        let remote = CDNHost.preferred(for: url)
+        guard CommonsAudioCatalog.isPlayableURL(url) else { return .superseded }
+        let remote = url
 
         var asset = AVURLAsset(url: remote)
         var resourceLoader: CachingAudioResourceLoader?
@@ -1516,42 +1340,6 @@ final class PlayerService: ObservableObject {
             resumeAt: resumeAt,
             bypassProcessing: directPlayback
         )
-    }
-
-    private func loadFallbackCache(
-        for track: Track,
-        generation: Int,
-        allowsUnblock: Bool,
-        resumeAt: TimeInterval = 0
-    ) async -> Bool {
-        do {
-            guard let cached = try await AudioCache.shared.fallbackEntry(
-                for: track.id,
-                allowsUnblock: allowsUnblock
-            ) else { return false }
-            guard generation == resolveGeneration else { return true }
-            let lease = await AudioCache.shared.retain(cached)
-            guard generation == resolveGeneration else {
-                releaseAudioCacheLease(lease)
-                return true
-            }
-            servedQuality = cached.metadata.servedQuality
-            if case .unblock(let source) = cached.metadata.source {
-                unblockSource = source
-            }
-            _ = await installResolvedAsset(
-                AVURLAsset(url: cached.fileURL),
-                for: track,
-                generation: generation,
-                durationMS: nil,
-                cacheLease: lease,
-                resumeAt: resumeAt
-            )
-            return true
-        } catch {
-            print("Audio cache fallback lookup failed: \(error)")
-            return false
-        }
     }
 
     private func installResolvedAsset(
@@ -1677,11 +1465,17 @@ final class PlayerService: ObservableObject {
         updateStudioSpatialization()
         item.audioTimePitchAlgorithm = .spectral
         let formatAsset = item.asset
+        let playbackTrack = track
         Task { [weak self, weak item] in
             guard let self, let item else { return }
             guard let tracks = try? await formatAsset.loadTracks(withMediaType: .audio), let track = tracks.first else { return }
             let descriptions = try? await track.load(.formatDescriptions)
+            let assetDuration = try? await formatAsset.load(.duration)
             guard self.engine.currentItem === item else { return }
+            if self.duration <= 0, let seconds = assetDuration?.seconds, seconds.isFinite, seconds > 0 {
+                self.duration = seconds
+                NowPlayingManager.shared.updateMetadata(for: self.currentTrack ?? playbackTrack, duration: seconds)
+            }
             var parts: [String] = []
             if let description = descriptions?.first, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee {
                 parts.append(String(format: "%.1f kHz", asbd.mSampleRate / 1000))
@@ -1854,31 +1648,15 @@ final class PlayerService: ObservableObject {
         defer {
             if generation == resolveGeneration, lyrics == nil { lyrics = ParsedLyrics() }
         }
-        var lyricID: Int? = track.id
-        if track.appleCatalogID != nil || track.appleLibraryID != nil {
-            lyricID = nil
-            if !usesOfflineQueue,
-                  let candidates = try? await MusicAPI.search(AudioSourceTrackMatcher.keyword(for: track), type: .songs, limit: 12),
-                  generation == resolveGeneration,
-                  let match = candidates.songs?.filter({
-                      AudioSourceTrackMatcher.matches(track: track, title: $0.name, artist: $0.artistNames, durationMS: $0.durationMS)
-                  }).min(by: { abs($0.durationMS - track.durationMS) < abs($1.durationMS - track.durationMS) }) { lyricID = match.id }
-        }
+        guard track.isSupportedIOSSource else { return }
         let scope = offlineAccountScope
         if let scope, let saved = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope) {
             guard generation == resolveGeneration else { return }
             lyrics = LyricsParser.parse(saved)
             updateLyricsCursor(at: progress)
         }
-        guard !usesOfflineQueue else { return }
-        var response: LyricResponse?
-        if let lyricID { response = try? await MusicAPI.lyric(id: lyricID) }
-        if response.map({ response in
-            let parsed = LyricsParser.parse(response)
-            return parsed.isEmpty && !parsed.isInstrumental
-        }) ?? true {
-            if let fallback = await alternateLyrics(for: track) { response = fallback }
-        }
+        guard !usesOfflineQueue, track.duration > 0 else { return }
+        let response = await alternateLyrics(for: track)
         guard generation == resolveGeneration, let response else { return }
         lyrics = LyricsParser.parse(response)
         updateLyricsCursor(at: livePlaybackTime)
@@ -2224,22 +2002,23 @@ final class PlayerService: ObservableObject {
         try session.validateAccess(accountID: accountID)
         scrobbleIfNeeded(completed: false)
         pause()
+        guard session.currentTrack.isSupportedIOSSource else { return }
         applyPlaybackSession(session)
         startPlaying(session.currentTrack, resumeAt: session.progress)
     }
 
     private func applyPlaybackSession(_ session: PlaybackSession) {
         // Materialize a Mac AutoMix order on iOS, which has no AutoMix engine.
-        queue = session.automaticOrder ? session.orderedQueue : session.queue
-        shuffledQueue = session.shuffled ? session.orderedQueue : []
+        queue = (session.automaticOrder ? session.orderedQueue : session.queue).filter(\.isSupportedIOSSource)
+        shuffledQueue = session.shuffled ? session.orderedQueue.filter(\.isSupportedIOSSource) : []
         shuffleEnabled = session.shuffled
-        currentIndex = session.currentIndex
+        currentIndex = activeQueue.firstIndex { $0.id == session.currentTrack.id } ?? 0
         currentTrack = session.currentTrack
         playbackAccountID = session.accountID
-        playNextList = session.playNext
+        playNextList = session.playNext.filter(\.isSupportedIOSSource)
         source = session.source
         if let mode = RepeatMode(rawValue: session.repeatMode) { repeatMode = mode }
-        isFMMode = session.isFM
+        isFMMode = false
         fmUpcoming = []
         progress = session.progress
         duration = session.currentTrack.duration
@@ -2273,8 +2052,9 @@ final class PlayerService: ObservableObject {
         // Recents outlive the queue: restore them before bailing out on an
         // empty queue, or the next played track persists an empty list over
         // them and the Dock menu loses its history for good.
-        recentContexts = Array((state.recentContexts ?? []).prefix(Self.recentContextsLimit))
+        recentContexts = []
         if let session = state.session {
+            guard session.currentTrack.isSupportedIOSSource else { return }
             do {
                 try session.validate()
                 applyPlaybackSession(session)
@@ -2289,7 +2069,7 @@ final class PlayerService: ObservableObject {
             return
         }
         guard let legacy = state.legacy, !legacy.queue.isEmpty else { return }
-        queue = legacy.queue
+        queue = legacy.queue.filter(\.isSupportedIOSSource)
         shuffleEnabled = legacy.shuffle
         if shuffleEnabled {
             shuffledQueue = queue.shuffled()

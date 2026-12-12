@@ -64,28 +64,23 @@ struct DeviceTrackPage: View {
 
 struct DeviceFavoritesView: View {
     @EnvironmentObject private var account: AccountStore
-    @State private var tracks: [Track] = []
-    @State private var message: String?
+    @State private var showMusicLibrary = false
+
     var body: some View {
-        DeviceTrackPage(title: String(localized: "我喜欢的音乐"), tracks: tracks)
-            .overlay { if let message { Text(message).foregroundStyle(.secondary).padding() } }
-            .task(id: account.likedTrackIDs) {
-                let ids = account.likedTrackIDs.sorted()
-                message = nil
-                do {
-                    let saved = DeviceLibrary.shared.favoriteTracks
-                    var result = ids.compactMap { saved[$0] }
-                    tracks = result
-                    let missing = ids.filter { $0 > 0 && saved[$0] == nil }
-                    for start in stride(from: 0, to: missing.count, by: 200) {
-                        let page = Array(missing[start..<min(start + 200, missing.count)])
-                        result += try await MusicAPI.songDetails(ids: page).songs
+        let saved = DeviceLibrary.shared.favoriteTracks
+        let tracks = account.likedTrackIDs.sorted().compactMap { saved[$0] }.filter(\.isSupportedIOSSource)
+        DeviceTrackPage(title: "Liked Songs", tracks: tracks)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showMusicLibrary = true } label: {
+                        Label("Music Library", systemImage: "music.note.list")
                     }
-                    try Task.checkCancellation()
-                    tracks = result
-                    if ids.isEmpty { message = "Your liked songs appear here." }
-                } catch { if !Task.isCancelled { message = error.localizedDescription } }
+                }
+            }
+            .sheet(isPresented: $showMusicLibrary) {
+                AppleLibraryView(onPlaySelection: { showMusicLibrary = false })
             }
     }
 }
+
 #endif

@@ -32,12 +32,11 @@ public struct IOSMainWindow: View {
     @State private var searchPath: [Destination] = []
     @State private var statsPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
-    @State private var iPadPath: [Destination] = []
 
     public init() {}
 
     public var body: some View {
-        UpstreamGate { gatedBody }
+        gatedBody
             .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
     }
@@ -69,7 +68,6 @@ public struct IOSMainWindow: View {
                 lastForegroundRefresh = Date()
                 Task {
                     await DownloadManager.shared.refreshLibrary()
-                    if DownloadManager.shared.network.connected { await account.refreshLibrary() }
                     await account.syncAppleFavorites()
                 }
             }
@@ -167,22 +165,17 @@ public struct IOSMainWindow: View {
         }
     }
 
-    @ViewBuilder
     private var appContent: some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            MainWindow(path: $iPadPath)
-        } else {
-            tabInterface
-                .overlay {
-                    if settings.showMainWindowAmbientBackground {
-                        MainWindowAmbientBackground(
-                            colors: artworkStore.colors,
-                            intensity: settings.mainWindowAmbientBackgroundIntensity
-                        )
-                        .ignoresSafeArea()
-                    }
+        tabInterface
+            .overlay {
+                if settings.showMainWindowAmbientBackground {
+                    MainWindowAmbientBackground(
+                        colors: artworkStore.colors,
+                        intensity: settings.mainWindowAmbientBackgroundIntensity
+                    )
+                    .ignoresSafeArea()
                 }
-        }
+            }
     }
 
     private func nowPlayingPresentation(usesSystemInteractiveDismissal: Bool) -> some View {
@@ -247,11 +240,11 @@ public struct IOSMainWindow: View {
     private var iOS26TabView: some View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: .home) {
-                tabStack(.home) { HomeView() }
+                tabStack(.home) { CommonsAudioResults(query: "music").navigationTitle("Open Music") }
             }
 
             Tab("Explore", systemImage: "square.grid.2x2", value: .explore) {
-                tabStack(.explore) { ExploreView() }
+                tabStack(.explore) { SearchView(query: "") }
             }
 
             Tab("Library", systemImage: "heart.fill", value: .fm) {
@@ -270,8 +263,8 @@ public struct IOSMainWindow: View {
     private var customTabInterface: some View {
         ZStack(alignment: .bottom) {
             ZStack {
-                page(.home) { tabStack(.home) { HomeView() } }
-                page(.explore) { tabStack(.explore) { ExploreView() } }
+                page(.home) { tabStack(.home) { CommonsAudioResults(query: "music").navigationTitle("Open Music") } }
+                page(.explore) { tabStack(.explore) { SearchView(query: "") } }
                 page(.fm) { tabStack(.fm) { DeviceFavoritesView() } }
                 if selectedTab == .stats { tabStack(.stats) { ListeningStatsView() } }
             }
@@ -306,11 +299,6 @@ public struct IOSMainWindow: View {
 
     private func openDestination(_ destination: Destination) {
         player.showNowPlaying = false
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            iPadPath.appendIfNotCurrent(destination)
-            return
-        }
-
         let path = binding(for: selectedTab)
         var destinations = path.wrappedValue
         destinations.appendIfNotCurrent(destination)

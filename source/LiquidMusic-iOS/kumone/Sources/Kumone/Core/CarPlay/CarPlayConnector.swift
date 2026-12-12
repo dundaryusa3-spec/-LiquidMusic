@@ -185,29 +185,15 @@ public final class CarPlayConnector: NSObject {
 
     /// Builds the CPTabBarTemplate (Recommend / Curated / Roaming / Library) — mirrors the App's IOSTab layout 1:1.
     private func makeRootTemplate() -> CPTabBarTemplate {
-        let recommend = CPListTemplate(title: "Home", sections: [])
-        recommend.tabImage = UIImage(systemName: "house")
-        recommend.emptyViewTitleVariants = [String(localized: "正在加载推荐…")]
-
-        let curated = CPListTemplate(title: "Explore", sections: [])
-        curated.tabImage = UIImage(systemName: "square.grid.2x2")
-        curated.emptyViewTitleVariants = [String(localized: "正在加载精选…")]
-
-        let fm = CPListTemplate(title: "Radio", sections: [])
-        fm.tabImage = UIImage(systemName: "dot.radiowaves.left.and.right")
-        fm.emptyViewTitleVariants = [String(localized: "请先登录账号")]
-
+        let openMusic = CPListTemplate(title: "Open Music", sections: [])
+        openMusic.tabImage = UIImage(systemName: "music.note.list")
+        openMusic.emptyViewTitleVariants = ["Loading music…"]
         let library = CPListTemplate(title: "Library", sections: [])
         library.tabImage = UIImage(systemName: "person.crop.circle")
-        library.emptyViewTitleVariants = [String(localized: "请先登录账号")]
-
-        self.recommendTab = recommend
-        self.curatedTab = curated
-        self.fmTab = fm
-        self.libraryTab = library
-
-        // CPNowPlayingTemplate is auto-presented by CarPlay whenever audio plays; it can't be added as a CPTabBarTemplate tab.
-        return CPTabBarTemplate(templates: [recommend, curated, fm, library])
+        library.emptyViewTitleVariants = ["No music yet"]
+        recommendTab = openMusic
+        libraryTab = library
+        return CPTabBarTemplate(templates: [openMusic, library])
     }
 
     // MARK: - Now Playing button configuration
@@ -384,30 +370,20 @@ public final class CarPlayConnector: NSObject {
         loadTask?.cancel()
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await DownloadManager.shared.start()
-            guard !Task.isCancelled, generation == loadGeneration, interfaceController != nil else { return }
             updateLibraryTab()
-            updateFMTab()
-            if bootstrapIfNeeded, !AccountStore.shared.isBootstrapped,
-               !DownloadManager.shared.network.isKnown || DownloadManager.shared.network.connected {
-                await AccountStore.shared.bootstrap()
+            let recordings = (try? await CommonsAudioCatalog.search("music")) ?? []
+            guard !Task.isCancelled, generation == loadGeneration, let recommendTab else { return }
+            let tracks = recordings.map(\.track)
+            let rows = tracks.prefix(20).map { track in
+                let row = CPListItem(text: track.name, detailText: track.artistNames)
+                row.handler = { _, completion in
+                    PlayerService.shared.play(tracks: tracks, source: .none, startAt: track)
+                    completion()
+                }
+                return row
             }
-            guard !Task.isCancelled,
-                  generation == loadGeneration,
-                  interfaceController != nil else { return }
-
-            let nextContent = content.copyForReload()
-            let loggedIn = AccountStore.shared.isLoggedIn
-            await loadAllTabs(into: nextContent, loggedIn: loggedIn)
-            guard !Task.isCancelled,
-                  generation == loadGeneration,
-                  interfaceController != nil else { return }
-
-            content = nextContent
-            updateRecommendTab()
-            updateCuratedTab()
-            updateFMTab()
-            updateLibraryTab()
+            recommendTab.updateSections(rows.isEmpty ? [] : [CPListSection(items: rows)])
+            recommendTab.emptyViewTitleVariants = ["No recordings available"]
         }
     }
 
@@ -668,7 +644,7 @@ public final class CarPlayConnector: NSObject {
 
     private func makeDeviceLibrarySections() -> [CPListSection] {
         var rows: [CPListItem] = []
-        let favorites = DeviceLibrary.shared.favoriteTracks.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let favorites = DeviceLibrary.shared.favoriteTracks.values.filter(\.isSupportedIOSSource).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         func addRow(_ title: String, _ tracks: [Track]) {
             let item = CPListItem(text: title, detailText: "\(tracks.count) songs")
             item.handler = { [weak self] _, completion in
@@ -682,7 +658,7 @@ public final class CarPlayConnector: NSObject {
             addRow("Apple Music Library", (MPMediaQuery.songs().items ?? []).map(\.kumoneTrack))
         }
         for list in DeviceLibrary.shared.lists.prefix(20) {
-            addRow(list.name, list.tracks)
+            addRow(list.name, list.tracks.filter(\.isSupportedIOSSource))
         }
         return [CPListSection(items: rows, header: "On your iPhone", sectionIndexTitle: nil)]
     }

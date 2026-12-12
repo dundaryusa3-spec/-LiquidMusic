@@ -79,7 +79,13 @@ enum Upstream {
         return try? JSONDecoder().decode(Hosts.self, from: data)
     }
 
-    static var hosts: Hosts? { state.withLock { $0 } }
+    static var hosts: Hosts? {
+        #if os(iOS)
+        return nil
+        #else
+        return state.withLock { $0 }
+        #endif
+    }
     static var isConfigured: Bool { hosts != nil }
 
     /// Stores the answers. Pass `persist: false` from tests.

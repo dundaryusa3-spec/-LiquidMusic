@@ -20,17 +20,6 @@ struct SourceRescueView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if rescue.sourceNetworkRefusal {
-                        Text("NetEase Cloud Music declined this playback request for the current network.")
-                            .font(.subheadline)
-                        Text("Try again later or choose a matching recording from another source.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if rescue.sourceRequiresAccount {
-                        Text("NetEase requires an account for this recording. Try another source to keep listening without signing in.")
-                            .font(.subheadline)
-                    }
                     if let reason = rescue.reason {
                         DisclosureGroup("Error details") {
                             Text(reason).font(.footnote).foregroundStyle(.secondary)

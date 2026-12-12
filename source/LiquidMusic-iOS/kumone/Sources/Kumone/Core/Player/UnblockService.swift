@@ -22,6 +22,9 @@ enum UnblockService {
         enabledSources: Set<AudioSourceID>,
         excluding attemptedSources: Set<AudioSourceID>
     ) async -> Resolution {
+        #if os(iOS)
+        return Resolution(source: nil, attemptedSources: [])
+        #else
         var newlyAttemptedSources = Set<AudioSourceID>()
         guard !Task.isCancelled else { return Resolution(source: nil, attemptedSources: []) }
         if enabledSources.contains(.pyncmd), !attemptedSources.contains(.pyncmd) {
@@ -51,6 +54,7 @@ enum UnblockService {
             }
         }
         return Resolution(source: nil, attemptedSources: newlyAttemptedSources)
+        #endif
     }
 
     private static func pyncmd(_ track: Track) async throws -> ResolvedAudioSource {

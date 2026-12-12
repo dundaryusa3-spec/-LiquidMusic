@@ -118,6 +118,14 @@ struct DestinationsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.navigationDestination(for: Destination.self) { destination in
             Group {
+                #if os(iOS)
+                switch destination {
+                case .search(let query):
+                    SearchView(query: query)
+                default:
+                    CommonsAudioResults(query: "music").navigationTitle("Open Music")
+                }
+                #else
                 switch destination {
                 case .downloaded:
                     DownloadedMusicView()
@@ -144,6 +152,7 @@ struct DestinationsModifier: ViewModifier {
                 case .search(let query):
                     SearchView(query: query)
                 }
+                #endif
             }
             .playerContentInset()
             #if os(macOS)

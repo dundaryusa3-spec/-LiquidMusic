@@ -16,8 +16,14 @@ final class AccountStore: ObservableObject {
     @Published var likedArtists: [ArtistSummary] = []
     @Published var isBootstrapped = false
 
-    var isLoggedIn: Bool { MusicClient.shared.isLoggedIn && profile != nil }
-    var hasAuthCookie: Bool { MusicClient.shared.isLoggedIn }
+    var isLoggedIn: Bool { hasAuthCookie && profile != nil }
+    var hasAuthCookie: Bool {
+        #if os(iOS)
+        return false
+        #else
+        return MusicClient.shared.isLoggedIn
+        #endif
+    }
     var authenticatedAccountID: Int? {
         guard isLoggedIn, profileBinding == MusicClient.shared.authenticationFingerprint else { return nil }
         return profile?.userId
@@ -49,12 +55,14 @@ final class AccountStore: ObservableObject {
     }
 
     private init() {
+        #if os(macOS)
         if let snapshot = AccountSnapshotStorage.shared.load(fingerprint: MusicClient.shared.authenticationFingerprint) {
             profile = snapshot.profile
             likedTrackIDs = snapshot.likedTrackIDs
             userPlaylists = snapshot.playlists
             profileBinding = snapshot.authenticationFingerprint
         }
+        #endif
     }
 
     /// Called at launch and after login succeeds.

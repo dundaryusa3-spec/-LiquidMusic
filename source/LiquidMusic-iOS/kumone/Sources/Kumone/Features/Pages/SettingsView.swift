@@ -91,7 +91,6 @@ struct SettingsView: View {
     }
 
     #if os(iOS)
-    @AppStorage("kumone.appleFallbackProvider") private var appleSource = true
     @State private var showMusicPermission = false
     @AppStorage("kumone.manualBeat") private var manualBeat = false
     @AppStorage("kumone.manualBPM") private var manualBPM = 120
@@ -105,6 +104,7 @@ struct SettingsView: View {
     private var settingsForm: some View {
         Form {
             Section("Play") {
+                #if os(macOS)
                 Picker("音质", selection: $settings.audioQuality) {
                     ForEach(AudioQuality.allCases) { quality in
                         Text(quality.displayName).tag(quality)
@@ -113,6 +113,7 @@ struct SettingsView: View {
                 Text("Lossless and Hi-Res require VIP; falls back automatically otherwise")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                #endif
                 #if os(iOS)
                 Toggle("Crossfade", isOn: $crossfadeEnabled)
                 if crossfadeEnabled {
@@ -150,10 +151,17 @@ struct SettingsView: View {
             AutoMixSettingsSection()
             #endif
 
+            #if os(iOS)
             Section {
-                #if os(iOS)
-                Toggle("Apple Music", isOn: $appleSource)
-                #endif
+                Text("Wikimedia Commons")
+                Text("Apple Music")
+            } header: {
+                Text("Audio Sources")
+            } footer: {
+                Text("Open Music streams published MP3 recordings from Wikimedia Commons.")
+            }
+            #else
+            Section {
                 if true {
                     ForEach(AudioSourceID.allCases, id: \.self) { source in
                         Toggle(source.displayName, isOn: Binding(
@@ -173,6 +181,8 @@ struct SettingsView: View {
             } footer: {
                 Text("Apple Music, Audius, pyncmd, Kugou and Kuwo. Audius matches publicly streamable tracks.")
             }
+
+            #endif
 
             Section("Appearance") {
                 Picker("主题", selection: $settings.appearance) {
@@ -274,6 +284,7 @@ struct SettingsView: View {
             }
             #endif
 
+            #if os(macOS)
             SyncSettingsSection()
 
             Section("Account") {
@@ -290,6 +301,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            #endif
 
             if showsUpdateControls {
                 Section("Updates") {

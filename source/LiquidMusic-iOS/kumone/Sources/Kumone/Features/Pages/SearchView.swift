@@ -93,7 +93,7 @@ final class SearchViewModel: ObservableObject {
 struct SearchView: View {
     @StateObject private var model: SearchViewModel
     #if os(iOS)
-    @AppStorage("kumone.appleCatalogSearch") private var appleCatalog = true
+    @AppStorage("sosy.searchAppleMusic") private var appleCatalog = false
     #endif
     @State private var searchText: String = ""
 
@@ -103,58 +103,28 @@ struct SearchView: View {
     }
 
     var body: some View {
-        Group {
-            #if os(iOS)
-            VStack(spacing: 0) {
-                Picker("Audio Source", selection: $appleCatalog) {
-                    Text("Apple Music").tag(true)
-                    Text("SosyMix").tag(false)
-                }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
-                if appleCatalog { AppleCatalogResults(query: searchText) } else { searchContent }
-
-            }
-            #else
-            searchContent
-            #endif
-        }
         #if os(iOS)
-        // iPad enters SearchView from the sidebar, where the desktop window
-        // toolbar search field is unavailable. On macOS, MainWindow owns the
-        // only search field and navigates here with its submitted query.
-        // Keep the field pinned under the title. The default drawer collapses
-        // until the page scrolls, and the empty search page has nothing to
-        // scroll, so the field stayed hidden on the iPhone Search tab.
-        .searchable(
-            text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索歌曲、歌手、专辑、歌单"
-        )
-        .onSubmit(of: .search) {
-            guard !appleCatalog else { return }
-            model.setQuery(searchText)
-            Task { await model.load(tab: model.tab) }
-        }
-        .onChange(of: searchText) { newValue in
-            guard !appleCatalog else { return }
-            model.setQuery(newValue)
-            Task {
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                if !appleCatalog && searchText == newValue {
-                    await model.load(tab: model.tab)
-                }
+        VStack(spacing: 0) {
+            Picker("Audio Source", selection: $appleCatalog) {
+                Text("Apple Music").tag(true)
+                Text("Open Music").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+            if appleCatalog {
+                AppleCatalogResults(query: searchText)
+            } else {
+                CommonsAudioResults(query: searchText)
             }
         }
-        .onChange(of: appleCatalog) { apple in
-            if !apple { model.setQuery(searchText); Task { await model.load(tab: model.tab) } }
-        }
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search music")
+        .navigationTitle("Search")
+        #else
+        searchContent
+            .navigationTitle(searchText.isEmpty ? "搜索" : String(localized: "搜索：\(searchText)"))
+            .task(id: model.tab) { await model.load(tab: model.tab) }
         #endif
-        .navigationTitle(searchText.isEmpty ? "搜索" : String(localized: "搜索：\(searchText)"))
-        .task(id: model.tab) {
-            #if os(iOS)
-            guard !appleCatalog else { return }
-            #endif
-            await model.load(tab: model.tab)
-        }
     }
 
     @ViewBuilder
