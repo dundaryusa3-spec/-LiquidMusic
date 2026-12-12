@@ -34,8 +34,7 @@ extension CarPlaySceneDelegate {
         didConnect interfaceController: CPInterfaceController
     ) {
         CarPlayConnector.shared.didConnect(
-            interfaceController: interfaceController,
-            window: scene.carWindow
+            interfaceController: interfaceController
         )
     }
 

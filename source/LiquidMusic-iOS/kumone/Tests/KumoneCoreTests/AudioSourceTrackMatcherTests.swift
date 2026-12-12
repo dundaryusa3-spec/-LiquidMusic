@@ -38,6 +38,16 @@ struct AudioSourceTrackMatcherTests {
         ))
     }
 
+    @Test func ultraSlowedTrackDoesNotMatchAnAlternateMasterOfTheSameLength() throws {
+        let track = try makeTrack(name: "LUZ ROJA (Ultra Slowed)", artist: "bxkq", durationMS: 154_875)
+        #expect(AudioSourceTrackMatcher.matches(
+            track: track, title: "LUZ ROJA - Ultra Slowed", artist: "bxkq", durationMS: 154_875
+        ))
+        #expect(!AudioSourceTrackMatcher.matches(
+            track: track, title: "LUZ ROJA (Alt Version - Ultra Slowed)", artist: "bxkq", durationMS: 154_875
+        ))
+    }
+
     private func makeTrack(name: String, artist: String, durationMS: Int) throws -> Track {
         let data = Data(
             """

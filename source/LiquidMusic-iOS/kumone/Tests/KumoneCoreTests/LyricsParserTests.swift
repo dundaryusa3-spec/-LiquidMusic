@@ -76,18 +76,27 @@ import Testing
         #expect(parsed.lines.map(\.translation) == ["one", "two", "three"])
     }
 
+    @Test func karaokeKeepsEachCompletedLetterWhite() {
+        let words = [LyricWord(text: "Aé你", start: 1, duration: 3)]
+        let line = LyricLine(id: 0, time: 1, end: 4, text: "Aé你", words: words)
+        #expect(line.karaokeAlphas(words: words, at: 0.5) == [0.28, 0.28, 0.28])
+        #expect(line.karaokeAlphas(words: words, at: 1) == [1, 0.28, 0.28])
+        #expect(line.karaokeAlphas(words: words, at: 2) == [1, 1, 0.28])
+        #expect(line.karaokeAlphas(words: words, at: 4) == [1, 1, 1])
+    }
+
     @Test func punctuationAndSpacesLightWithTheLetterBeforeThem() {
         let words = [
             LyricWord(text: "爱，", start: 0, duration: 1),
             LyricWord(text: " 你", start: 1, duration: 1),
         ]
         let line = LyricLine(id: 0, time: 0, end: 2, text: "爱， 你", words: words)
-        let halfway = LyricMainText.alphas(for: line, words: words, at: 0.5)
+        let halfway = line.karaokeAlphas(words: words, at: 0.5)
         #expect(halfway.count == 4)
         #expect(halfway[1] == halfway[0])
         #expect(halfway[2] == halfway[0])
         #expect(halfway[3] == 0.28)
-        let sung = LyricMainText.alphas(for: line, words: words, at: 1)
+        let sung = line.karaokeAlphas(words: words, at: 1)
         #expect(sung.prefix(3).allSatisfy { abs($0 - 1) < 1e-9 })
     }
 }

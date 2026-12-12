@@ -105,6 +105,14 @@ private struct SoundEffectsContent: View {
     @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var spectrum = AudioSpectrum.shared
     @State private var selectedSection: SoundEffectsSection
+    @ObservedObject private var studioPlayer = PlayerService.shared
+    @AppStorage("sosy.stereoWidth") private var stereoWidth = 1.0
+    @AppStorage("sosy.reverb") private var reverb = 0.0
+    @AppStorage("sosy.spatialAudio") private var spatialAudio = true
+    @AppStorage("sosy.normalize") private var normalize = false
+    @AppStorage("sosy.lyricsLead") private var lyricsLead = 0.4
+    @AppStorage("kumone.crossfadeEnabled") private var crossfade = true
+    @AppStorage("kumone.crossfadeSeconds") private var crossfadeSeconds = 6
 
     @AppStorage("kumone.artworkTilt") private var artworkTilt = true
     private let standardPresets = SoundEffectPreset.allCases.filter { $0 != .custom }
@@ -117,7 +125,7 @@ private struct SoundEffectsContent: View {
         VStack(spacing: 0) {
             Picker("", selection: $selectedSection) {
                 Text("Presets").tag(SoundEffectsSection.effects)
-                Text("Equalizer").tag(SoundEffectsSection.equalizer)
+                Text("31-Band EQ").tag(SoundEffectsSection.equalizer)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -153,16 +161,61 @@ private struct SoundEffectsContent: View {
             }
 
             Section {
-                Toggle("Smart Bass", isOn: $settings.smartBassEnabled)
+                Toggle("Adaptive Bass", isOn: $settings.smartBassEnabled)
                 Toggle("3D Album Art", isOn: $artworkTilt)
             }
-            Section {
+            Section("Studio Audio") {
+                Toggle("Stereo Loudness Normalization", isOn: $normalize)
+                    .disabled(spectrum.tapState == .untappable)
+                Toggle("Allow system stereo spatialization", isOn: $spatialAudio)
+                    .disabled(studioPlayer.unblockSource == "Apple Music")
+                VStack(alignment: .leading) {
+                    Text("Stereo Expander · \(stereoWidth, specifier: "%.2f")×")
+                    Slider(value: $stereoWidth, in: 0...1.6, step: 0.05)
+                        .disabled(spectrum.tapState == .untappable)
+                }
+                VStack(alignment: .leading) {
+                    Text("Reverb · \(Int(reverb * 100))%")
+                    Slider(value: $reverb, in: 0...0.35, step: 0.01)
+                        .disabled(spectrum.tapState == .untappable)
+                }
+                Picker("Speed Control", selection: Binding(get: { studioPlayer.studioRate }, set: { studioPlayer.setStudioRate($0) })) {
+                    Text("Slowed 0.75×").tag(Float(0.75))
+                    Text("Normal 1×").tag(Float(1))
+                    Text("Sped Up 1.25×").tag(Float(1.25))
+                    Text("Fast 1.5×").tag(Float(1.5))
+                    Text("Slow 0.5×").tag(Float(0.5))
+                }
+                .disabled(studioPlayer.unblockSource == "Apple Music")
+                Toggle("Smart Crossfade", isOn: $crossfade)
+                Stepper("Crossfade · \(crossfadeSeconds)s", value: $crossfadeSeconds, in: 1...12)
+                LabeledContent("Source Quality", value: studioPlayer.servedQuality ?? "Not reported")
+                LabeledContent("Audio Format", value: studioPlayer.actualAudioFormat)
+                Text("The output device and iOS determine spatialization. Loudness normalization estimates a −14 LUFS target for compatible stereo audio.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Lyrics Pro") {
+                VStack(alignment: .leading) {
+                    Text("Timing lead · \(lyricsLead, specifier: "%.2f")s")
+                    Slider(value: $lyricsLead, in: -2...2, step: 0.05)
+                    Button("Reset timing") { lyricsLead = 0.4 }
+                }
+                if let lines = studioPlayer.lyrics?.lines, let index = studioPlayer.lyricsCursor.activeIndex, lines.indices.contains(index) {
+                    ShareLink(item: lines[index].text) { Label("Share current lyric", systemImage: "square.and.arrow.up") }
+                }
+                Text("Word-level timing where supplied; line-only sources use estimated character timing.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Presets") {
                 ForEach(standardPresets) { preset in
                     presetRow(preset)
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .onAppear { SosyStudioPreferences.publish() }
+        .onChange(of: stereoWidth) { _ in SosyStudioPreferences.publish() }
+        .onChange(of: reverb) { _ in SosyStudioPreferences.publish() }
+        .onChange(of: normalize) { _ in SosyStudioPreferences.publish() }
+        .onChange(of: spatialAudio) { _ in studioPlayer.updateStudioSpatialization() }
     }
 
     private var equalizerContent: some View {
@@ -184,8 +237,12 @@ private struct SoundEffectsContent: View {
     @ViewBuilder
     private var availabilityNotice: some View {
         switch spectrum.tapState {
-        case .idle, .tapped:
+        case .idle:
             EmptyView()
+        case .tapped:
+            Text("Equalizer attached to this source. Adjust a band to enable custom EQ.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         case .preparing:
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)

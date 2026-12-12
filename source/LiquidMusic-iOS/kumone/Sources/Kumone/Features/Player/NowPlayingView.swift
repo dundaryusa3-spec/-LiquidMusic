@@ -45,7 +45,7 @@ struct NowPlayingView: View {
                 backdrop
                 #if os(iOS)
                 if showLyricsOnMobile && !showQueueOnMobile && settings.nowPlayingMode != .vinyl {
-                    spectrumHalo(lyrics: true)
+                    EmptyView()
                         .frame(width: min(geo.size.width, geo.size.height) * 0.94, height: min(geo.size.width, geo.size.height) * 0.94)
                         .allowsHitTesting(false)
                 }
@@ -290,7 +290,7 @@ struct NowPlayingView: View {
 
     #if os(iOS)
     private var artworkHalo: some View {
-        spectrumHalo(lyrics: false)
+        EmptyView()
     }
 
     private func spectrumHalo(lyrics: Bool) -> some View {
@@ -1625,7 +1625,11 @@ struct LyricMainText: View {
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
 
     var body: some View {
-        if isActive, verbatim, let words = line.words, !words.isEmpty {
+        let completed = player.lyricsCursor.activeIndex.flatMap { index -> Bool? in
+            guard let lines = player.lyrics?.lines, lines.indices.contains(index) else { return nil }
+            return lines[index].time > line.time
+        } ?? false
+        if isActive, let words = line.words, !words.isEmpty {
             KaraokeLyricLine(
                 line: line,
                 words: words,
@@ -1634,59 +1638,14 @@ struct LyricMainText: View {
                 alignment: alignment,
                 playing: player.isPlaying && windowVisibility.isVisible
             )
-            .overlay(alignment: .bottomTrailing) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !player.isPlaying)) { _ in
-                    let time = player.livePlaybackTime + 0.40
-                    let held = words.first { $0.duration >= 0.8 && time >= $0.start + min(0.45, $0.duration * 0.5) && time < $0.end }
-                    if let held {
-                        let progress = min(1, max(0, (time - held.start) / held.duration))
-                        Text(String(repeating: "–", count: max(1, Int(progress * 4))))
-                            .font(.system(size: size * 0.7, weight: weight))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .offset(y: size * 0.75)
-                    }
-                }.allowsHitTesting(false).accessibilityHidden(true)
-            }
             .accessibilityRepresentation { Text(line.text.isEmpty ? "♪" : line.text) }
         } else {
             LyricText(
                 line: line, size: size, weight: weight,
-                color: .white.opacity(isActive ? 1 : inactiveOpacity),
+                color: .white.opacity(isActive || completed ? 1 : inactiveOpacity),
                 alignment: alignment
             )
         }
-    }
-
-    /// One opacity per character of `line.text`: sung characters are bright,
-    /// the current one fades in, unsung stay dim. A word's time is shared by
-    /// its letters; punctuation and spaces take none and light up with the
-    /// character before them (or the first one, when they open the line).
-    static func alphas(for line: LyricLine, words: [LyricWord], at time: TimeInterval) -> [Double] {
-        let unsung = 0.28
-        var out: [Double] = []
-        for word in words {
-            let chars = Array(word.text)
-            guard !chars.isEmpty else { continue }
-            let letters = chars.indices.filter { chars[$0].isLetter || chars[$0].isNumber }
-            let slots = letters.isEmpty ? Array(chars.indices) : letters
-            // A token the service timed at nothing still ramps, over 50 ms.
-            let per = max(word.duration, 0.05) / Double(slots.count)
-            var lit: [Int: Double] = [:]
-            for (slot, index) in slots.enumerated() {
-                let frac = min(max((time - (word.start + per * Double(slot))) / per, 0), 1)
-                lit[index] = unsung + (1 - unsung) * frac
-            }
-            let opening = lit[slots[0]] ?? unsung
-            for index in chars.indices {
-                out.append(lit[index] ?? out.last ?? opening)
-            }
-        }
-        // The words' text joined is the line's text; should they ever differ,
-        // keep one opacity per character of the line.
-        let joined = words.map(\.text).joined()
-        guard joined.count != line.text.count else { return out }
-        let leading = joined.count - joined.drop(while: \.isWhitespace).count
-        return Array(out.dropFirst(leading).prefix(line.text.count))
     }
 }
 
@@ -2961,69 +2920,87 @@ private struct MinimalTransportControls: View {
 struct NowPlayingScrubber: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var clock = PlayerService.shared.clock
-
-    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
 
     private var fraction: Double {
-        guard player.duration > 0 else { return 0 }
+        guard player.duration.isFinite, player.duration > 0 else { return 0 }
         let value = isDragging ? dragProgress : clock.progress
+        guard value.isFinite else { return 0 }
         return min(max(value / player.duration, 0), 1)
     }
 
-    var body: some View {
-        VStack(spacing: 5) {
-            GeometryReader { geo in
-                let width = geo.size.width
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.25))
-                        .frame(height: 4)
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: max(4, width * fraction), height: 4)
-                    Circle()
-                        .fill(.white)
-                        .frame(width: thumbDiameter, height: thumbDiameter)
-                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                        .offset(x: width * fraction - thumbDiameter / 2)
-                        .opacity(isHovering || isDragging ? 1 : 0)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard player.duration > 0 else { return }
-                            isDragging = true
-                            player.isScrubbing = true
-                            dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
-                        }
-                        .onEnded { _ in
-                            player.seek(to: dragProgress)
-                            isDragging = false
-                            player.isScrubbing = false
-                        }
-                )
-            }
-            .frame(height: 14)
-            .onHover { hovering in
-                withAnimation(AppAnimation.quick) { isHovering = hovering }
-            }
+    private var ink: Color { colorScheme == .dark ? .white : .black }
 
+    private func waveY(_ t: CGFloat, height: CGFloat) -> CGFloat {
+        height / 2 + 4.5 * sin(t * .pi * 4 - 0.35)
+    }
+
+    private func wavePath(width: CGFloat, height: CGFloat, until progress: CGFloat) -> Path {
+        let p = min(max(progress, 0), 1)
+        guard p > 0 else { return Path() }
+        return Path { path in
+            path.move(to: CGPoint(x: 5, y: waveY(0, height: height)))
+            let count = max(1, Int(120 * p))
+            for i in 1...count {
+                let t = p * CGFloat(i) / CGFloat(count)
+                path.addLine(to: CGPoint(x: 5 + width * t, y: waveY(t, height: height)))
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 3) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width - 10)
+                let height = geo.size.height
+                let p = CGFloat(fraction)
+                ZStack {
+                    wavePath(width: width, height: height, until: 1)
+                        .stroke(ink.opacity(0.15), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    wavePath(width: width, height: height, until: p)
+                        .stroke(ink, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    Circle()
+                        .fill(ink)
+                        .frame(width: isDragging ? 11 : 8, height: isDragging ? 11 : 8)
+                        .shadow(color: ink.opacity(0.15), radius: 2, y: 1)
+                        .position(x: 5 + width * p, y: waveY(p, height: height))
+                }
+                .frame(width: geo.size.width, height: height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard player.duration.isFinite, player.duration > 0 else { return }
+                        isDragging = true
+                        player.isScrubbing = true
+                        dragProgress = Double(min(max((value.location.x - 5) / width, 0), 1)) * player.duration
+                    }
+                    .onEnded { _ in
+                        if isDragging { player.seek(to: dragProgress) }
+                        isDragging = false
+                        player.isScrubbing = false
+                    })
+                .accessibilityLabel("Playback progress")
+                .accessibilityValue(Formatters.duration(isDragging ? dragProgress : clock.progress))
+                .accessibilityAdjustableAction { direction in
+                    guard player.duration > 0 else { return }
+                    switch direction {
+                    case .increment: player.seek(to: min(player.duration, clock.progress + 10))
+                    case .decrement: player.seek(to: max(0, clock.progress - 10))
+                    @unknown default: break
+                    }
+                }
+            }
+            .frame(height: 28)
             HStack {
                 Text(Formatters.duration(isDragging ? dragProgress : clock.progress))
                 Spacer()
                 Text(Formatters.duration(player.duration))
             }
             .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.55))
+            .foregroundStyle(ink.opacity(0.55))
         }
-    }
-
-    private var thumbDiameter: CGFloat {
-        isDragging ? 13 : (isHovering ? 11 : 9)
     }
 }
 

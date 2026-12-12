@@ -4,9 +4,11 @@ enum AudioSourceID: String, CaseIterable, Hashable {
     case pyncmd
     case kugou
     case kuwo
+    case audius
 
     var displayName: String {
         switch self {
+        case .audius: return "Audius"
         case .pyncmd: return "pyncmd"
         case .kugou: return String(localized: "酷狗音乐")
         case .kuwo: return String(localized: "酷我音乐")
@@ -68,7 +70,7 @@ enum AudioSourceTrackMatcher {
     }
 
     private static let versionMarkers = [
-        "live", "remix", "伴奏", "dj", "cover", "翻唱", "instrumental", "karaoke"
+        "live", "remix", "伴奏", "dj", "cover", "翻唱", "instrumental", "karaoke", "slowed", "spedup", "speedup", "reverb", "nightcore"
     ]
 
     private static func hasVersionConflict(original: String, candidate: String) -> Bool {
@@ -89,5 +91,42 @@ enum AudioSourceTrackMatcher {
             .filter(CharacterSet.alphanumerics.contains)
             .map { String($0) }
             .joined()
+    }
+}
+
+
+/// Matches publicly streamable Audius tracks without substituting a different mix.
+struct AudiusAudioSourceProvider: AudioSourceProvider {
+    let id: AudioSourceID = .audius
+    var displayName: String { id.displayName }
+
+    private struct SearchResponse: Decodable {
+        let data: [Candidate]
+    }
+    private struct Candidate: Decodable {
+        struct User: Decodable { let name: String }
+        let id: String
+        let title: String
+        let duration: Int
+        let user: User
+        let is_streamable: Bool?
+        let is_stream_gated: Bool?
+    }
+
+    func resolve(track: Track) async throws -> ResolvedAudioSource? {
+        var search = URLComponents(string: "https://api.audius.co/v1/tracks/search")!
+        search.queryItems = [URLQueryItem(name: "query", value: AudioSourceTrackMatcher.keyword(for: track)),
+                             URLQueryItem(name: "app_name", value: "SosyMix")]
+        guard let url = search.url else { throw AudioSourceProviderError.invalidURL }
+        let bytes = try await AudioSourceClient.shared.data(from: url, source: id, operation: "search")
+        let result = try JSONDecoder().decode(SearchResponse.self, from: bytes)
+        guard let match = result.data.first(where: {
+            $0.is_streamable != false && $0.is_stream_gated != true &&
+            AudioSourceTrackMatcher.matches(track: track, title: $0.title, artist: $0.user.name, durationMS: $0.duration * 1000)
+        }), !match.id.isEmpty, match.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        var stream = URLComponents(string: "https://api.audius.co/v1/tracks/\(match.id)/stream")!
+        stream.queryItems = [URLQueryItem(name: "app_name", value: "SosyMix")]
+        guard let streamURL = stream.url else { throw AudioSourceProviderError.invalidURL }
+        return ResolvedAudioSource(id: id, displayName: displayName, url: streamURL)
     }
 }

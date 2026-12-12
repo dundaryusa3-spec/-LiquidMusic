@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define KUMONE_EQUALIZER_BAND_COUNT 10
+#define KUMONE_EQUALIZER_BAND_COUNT 31
 
 /// Publishes one complete equalizer target from the UI thread.
 /// Returns the new even revision number.
@@ -20,5 +20,10 @@ uint32_t KumoneEqualizerLoad(float gains[KUMONE_EQUALIZER_BAND_COUNT],
 
 /// Restores the process-global store to transparent defaults. Intended for tests.
 void KumoneEqualizerReset(void);
+
+void KumoneStudioSet(float width, float reverb, bool normalize);
+float KumoneStudioWidth(void);
+float KumoneStudioReverb(void);
+bool KumoneStudioNormalize(void);
 
 #endif

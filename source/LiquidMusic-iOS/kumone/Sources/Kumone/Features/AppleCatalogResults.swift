@@ -136,7 +136,8 @@ struct AppleCatalogResults: View {
                 message = "Allow Apple Music access in Settings to play songs."
                 return
             }
-            PlayerService.shared.play(tracks: [selected], source: .none, startAt: selected)
+            let queue = results.compactMap(\.track)
+            PlayerService.shared.play(tracks: queue.isEmpty ? [selected] : queue, source: .none, startAt: selected)
             PlayerService.shared.showNowPlaying = true
         }
     }

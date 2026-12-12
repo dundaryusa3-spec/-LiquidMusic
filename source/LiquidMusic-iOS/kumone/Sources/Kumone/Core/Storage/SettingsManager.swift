@@ -457,9 +457,10 @@ final class SettingsManager: ObservableObject {
     private func publishSoundEffectParameters() {
         var gains = soundEffectPreset.configuration(custom: customEqualizerConfiguration).gains
         if smartBassEnabled {
-            gains[0] += smartBassBoost
-            gains[1] += smartBassBoost * 0.75
-            gains[2] += smartBassBoost * 0.35
+            for i in gains.indices {
+                let f = EqualizerConfiguration.frequencies[i]
+                if f <= 160 { gains[i] += smartBassBoost * max(0, 1 - f / 200) }
+            }
         }
         SoundEffectParameterStore.publish(SoundEffectParameters(
             preset: .custom, custom: EqualizerConfiguration(gains: gains)))
@@ -468,7 +469,7 @@ final class SettingsManager: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
-        audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
+        audioQuality = .hires
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true
         // A size somebody chose stays chosen; the untouched default becomes automatic.
         audioCacheAutomatic = defaults.object(forKey: Keys.audioCacheAutomatic) as? Bool

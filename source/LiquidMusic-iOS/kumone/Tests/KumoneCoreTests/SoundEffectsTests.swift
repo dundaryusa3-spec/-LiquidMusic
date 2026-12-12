@@ -20,14 +20,14 @@ struct SoundEffectsTests {
     @Test func presetOrderFrequenciesAndCurvesAreStable() {
         #expect(SoundEffectPreset.allCases == [
             .original, .pop, .rock, .electronic, .classical,
-            .jazz, .deepBass, .clearVocal, .custom,
+            .jazz, .deepBass, .clearVocal, .phonk, .funk, .studio, .custom,
         ])
         #expect(EqualizerConfiguration.frequencies == [
-            31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000,
+            20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000, 5_000, 6_300, 8_000, 10_000, 12_500, 16_000, 20_000,
         ])
         let custom = EqualizerConfiguration(gains: [Float](repeating: -7, count: 10))
         for (preset, curve) in expectedCurves {
-            #expect(preset.configuration(custom: custom).gains == curve)
+            #expect(preset.configuration(custom: custom).gains == EqualizerConfiguration(gains: curve).gains)
         }
         #expect(SoundEffectPreset.custom.configuration(custom: custom) == custom)
     }
@@ -42,7 +42,7 @@ struct SoundEffectsTests {
         invalid[3] = .infinity
         #expect(EqualizerConfiguration(gains: invalid).gains == EqualizerConfiguration.flat.gains)
 
-        let clamped = EqualizerConfiguration(gains: [-20, 20] + [Float](repeating: 0, count: 8))
+        let clamped = EqualizerConfiguration(gains: [-20, 20] + [Float](repeating: 0, count: 29))
         #expect(clamped.gains[0] == -12)
         #expect(clamped.gains[1] == 12)
     }
@@ -71,7 +71,8 @@ struct SoundEffectsTests {
         #expect(EqualizerMath.automaticPreampDB(
             gains: EqualizerConfiguration.flat.gains, sampleRate: sampleRate) == 0)
 
-        for curve in expectedCurves.values where curve.contains(where: { $0 > 0 }) {
+        for legacy in expectedCurves.values where legacy.contains(where: { $0 > 0 }) {
+            let curve = EqualizerConfiguration(gains: legacy).gains
             let preamp = Double(EqualizerMath.automaticPreampDB(
                 gains: curve, sampleRate: sampleRate))
             var modeledPeak = -Double.infinity
@@ -107,7 +108,7 @@ struct SoundEffectsTests {
         }
     }
 
-    @Test func impulseResponseMatchesEveryPresetAcrossAllTenBands() {
+    @Test func impulseResponseMatchesEveryPresetAcrossAllThirtyOneBands() {
         let sampleRate = 48_000.0
         let frameCount = 65_536
         for preset in SoundEffectPreset.allCases where preset != .custom && preset != .original {
@@ -174,7 +175,7 @@ struct SoundEffectsTests {
             group.addTask {
                 for iteration in 0..<20_000 {
                     let value = Float(iteration % 25 - 12)
-                    var gains = [Float](repeating: value, count: 10)
+                    var gains = [Float](repeating: value, count: EqualizerConfiguration.bandCount)
                     _ = gains.withUnsafeMutableBufferPointer {
                         KumoneEqualizerPublish($0.baseAddress, -abs(value), false)
                     }
@@ -184,7 +185,7 @@ struct SoundEffectsTests {
             for _ in 0..<3 {
                 group.addTask {
                     for _ in 0..<20_000 {
-                        var gains = [Float](repeating: 0, count: 10)
+                        var gains = [Float](repeating: 0, count: EqualizerConfiguration.bandCount)
                         var preamp: Float = 0
                         var bypassed = true
                         gains.withUnsafeMutableBufferPointer {

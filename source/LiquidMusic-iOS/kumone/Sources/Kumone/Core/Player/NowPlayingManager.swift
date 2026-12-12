@@ -12,6 +12,7 @@ final class NowPlayingManager {
     private var artworkTask: Task<Void, Never>?
     private var playbackStateCancellables: Set<AnyCancellable> = []
     private var info: [String: Any] = [:]
+    private var metadataTrackKey: String?
     #if os(iOS)
     /// Binds the app's Now Playing state to its AVPlayer. The system's Now
     /// Playing / lock-screen / Dynamic Island surface launches the app behind
@@ -236,6 +237,12 @@ final class NowPlayingManager {
         // be audible yet, so a refusal here is not held against the session.
         reclaimSessionIfNeeded(whilePlaying: false)
         #endif
+        #if os(iOS)
+        let trackKey = String(describing: track.id)
+        var previousISRC: Any?
+        if #available(iOS 18, *), metadataTrackKey == trackKey { previousISRC = info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] }
+        metadataTrackKey = trackKey
+        #endif
         info = [
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
@@ -247,6 +254,9 @@ final class NowPlayingManager {
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        #if os(iOS)
+        if #available(iOS 18, *), let previousISRC { info[MPNowPlayingInfoPropertyInternationalStandardRecordingCode] = previousISRC }
+        #endif
         infoCenter.nowPlayingInfo = info
         infoCenter.playbackState = .playing
         refreshLikeState()

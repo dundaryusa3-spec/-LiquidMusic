@@ -206,7 +206,7 @@ private struct DesktopLyricsBox: View {
                     color: .white,
                     alignment: .center,
                     rounded: true,
-                    alphas: LyricMainText.alphas(for: line, words: words, at: player.livePlaybackTime)
+                    alphas: line.karaokeAlphas(words: words, at: player.livePlaybackTime)
                 )
             }
         } else {

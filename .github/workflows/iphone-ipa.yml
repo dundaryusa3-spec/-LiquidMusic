@@ -1,14 +1,18 @@
-name: SosyMix IPA Fast Build
+name: SosyMix iOS
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'SosyMix-*.zip'
+      - 'source/LiquidMusic-iOS/**'
+      - '.github/workflows/iphone-ipa.yml'
+  pull_request:
+    paths:
+      - 'source/LiquidMusic-iOS/**'
       - '.github/workflows/iphone-ipa.yml'
 
 concurrency:
-  group: sosymix-${{ github.ref }}
+  group: sosymix-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -17,38 +21,30 @@ permissions:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 25
-
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: source/LiquidMusic-iOS
     steps:
       - uses: actions/checkout@v4
-
-      - name: Import source
-        run: |
-          ZIP=$(find . -maxdepth 1 -name 'SosyMix-*.zip' | head -n 1)
-          test -n "$ZIP"
-          rm -rf source
-          unzip -q "$ZIP" -d source
-
-      - name: Xcode version
-        id: xcode
-        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
-
-      - name: Restore build cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/ios-dd
-            ~/Library/Caches/org.swift.swiftpm
-          key: sosymix-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
-          restore-keys: |
-            sosymix-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
-
-      - name: Build IPA
-        run: bash source/LiquidMusic-iOS/IPA-olustur.command
-
+      - name: Build unsigned IPA
+        env:
+          SOSYMIX_BUILD_NUMBER: ${{ github.run_number }}
+        run: bash IPA-olustur.command
       - uses: actions/upload-artifact@v4
         with:
-          name: SosyMix-iPhone
+          name: SosyMix-iPhone-unsigned
           path: source/LiquidMusic-iOS/LiquidMusic.ipa
           compression-level: 0
           if-no-files-found: error
+
+  test:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: source/LiquidMusic-iOS/kumone
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test core
+        run: swift test

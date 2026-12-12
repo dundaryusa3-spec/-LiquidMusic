@@ -111,6 +111,7 @@ struct SearchView: View {
                     Text("SosyMix").tag(false)
                 }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
                 if appleCatalog { AppleCatalogResults(query: searchText) } else { searchContent }
+
             }
             #else
             searchContent

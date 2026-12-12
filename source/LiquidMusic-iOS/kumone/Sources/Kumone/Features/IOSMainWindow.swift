@@ -6,7 +6,6 @@ public struct IOSMainWindow: View {
     @StateObject private var account = AccountStore.shared
     @StateObject private var settings = SettingsManager.shared
     @StateObject private var toasts = ToastCenter.shared
-    @StateObject private var updater = IOSUpdater.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
@@ -63,9 +62,6 @@ public struct IOSMainWindow: View {
                 await DownloadManager.shared.start()
                 await account.bootstrap()
                 await account.syncAppleFavorites()
-                if settings.autoCheckUpdates, DistributionChannel.current.allowsSelfUpdate {
-                    IOSUpdater.shared.check(interactive: false)
-                }
             }
             .onChange(of: scenePhase) { phase in
                 guard phase == .active else { ListeningStats.shared.save(); return }
@@ -79,9 +75,6 @@ public struct IOSMainWindow: View {
             }
             .task(id: settings.showMainWindowAmbientBackground) {
                 artworkStore.setArtworkNeeded(settings.showMainWindowAmbientBackground)
-            }
-            .sheet(isPresented: $updater.showSheet) {
-                IOSUpdaterSheet()
             }
             // Presented here rather than from the Library tab or the iPad
             // sidebar: a sheet hosted inside the tab view is re-hosted when
@@ -265,9 +258,6 @@ public struct IOSMainWindow: View {
                 tabStack(.fm) { DeviceFavoritesView() }
             }
 
-            Tab("My Music", systemImage: "music.note.list", value: .library) {
-                tabStack(.library) { IOSLibraryView() }
-            }
 
             Tab("Stats", systemImage: "chart.bar.xaxis", value: .stats) {
                 tabStack(.stats) { ListeningStatsView() }
@@ -283,7 +273,6 @@ public struct IOSMainWindow: View {
                 page(.home) { tabStack(.home) { HomeView() } }
                 page(.explore) { tabStack(.explore) { ExploreView() } }
                 page(.fm) { tabStack(.fm) { DeviceFavoritesView() } }
-                page(.library) { tabStack(.library) { IOSLibraryView() } }
                 if selectedTab == .stats { tabStack(.stats) { ListeningStatsView() } }
             }
 
@@ -336,6 +325,12 @@ public struct IOSMainWindow: View {
         NavigationStack(path: binding(for: tab)) {
             content().toolbar {
                 if tab == .home && homePath.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showSettings = true } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel("Settings")
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { homePath.append(.search("")) } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("Search")
                     }
@@ -377,7 +372,6 @@ extension IOSMainWindow {
         .init(tab: .home, title: "Home", icon: "house"),
         .init(tab: .explore, title: "Explore", icon: "square.grid.2x2"),
         .init(tab: .fm, title: "Library", icon: "heart.fill"),
-        .init(tab: .library, title: "My Music", icon: "music.note.list"),
         .init(tab: .stats, title: "Stats", icon: "chart.bar.xaxis"),
     ]
 }

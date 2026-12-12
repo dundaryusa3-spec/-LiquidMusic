@@ -3,6 +3,7 @@
 
 #if os(iOS)
 import CarPlay
+import MediaPlayer
 import Combine
 import UIKit
 
@@ -29,11 +30,8 @@ public final class CarPlayConnector: NSObject {
     private var loadGeneration = 0
 
     // MARK: - Now Playing buttons
-    // like / dislike are created once in didConnect and cached, because their visual state is
-    // driven by mutable properties (isSelected / isEnabled). shuffle and repeat instead carry
-    // their state in the button *image*, and CPNowPlayingImageButton's image is immutable, so
-    // those two are rebuilt from scratch on every refresh.
-    private var likeButton: CPNowPlayingAddToLibraryButton?
+    // Rebuild the heart, shuffle and repeat glyphs whenever playback state changes.
+    // CarPlay supplies the standard transport and appearance.
     private var dislikeButton: CPNowPlayingImageButton?
 
     override init() {
@@ -43,7 +41,7 @@ public final class CarPlayConnector: NSObject {
     // MARK: - Lifecycle
 
     /// Called when the CarPlay scene connects. Builds the root template and kicks off data loading.
-    public func didConnect(interfaceController: CPInterfaceController, window: CPWindow) {
+    public func didConnect(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
         content = CarPlayContentStore()
         cancellables.removeAll()
@@ -119,18 +117,15 @@ public final class CarPlayConnector: NSObject {
         PlayerService.shared.$currentTrack
             .removeDuplicates(by: { $0?.id == $1?.id })
             .sink { [weak self] track in
-                guard let self else { return }
-                let liked = track.map { AccountStore.shared.isLiked($0.id) } ?? false
-                self.likeButton?.isSelected = liked
+                self?.refreshNowPlayingButtons(likedOverride: track.map { AccountStore.shared.isLiked($0.id) } ?? false, hasTrackOverride: track != nil)
             }
             .store(in: &cancellables)
 
         // Liked-IDs changes (user toggled like somewhere else in the UI) → keep the Now Playing "like" button in sync.
         AccountStore.shared.$likedTrackIDs
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self,
-                      let track = PlayerService.shared.currentTrack else { return }
-                self.likeButton?.isSelected = AccountStore.shared.isLiked(track.id)
+                self?.refreshNowPlayingButtons()
             }
             .store(in: &cancellables)
 
@@ -190,19 +185,19 @@ public final class CarPlayConnector: NSObject {
 
     /// Builds the CPTabBarTemplate (Recommend / Curated / Roaming / Library) — mirrors the App's IOSTab layout 1:1.
     private func makeRootTemplate() -> CPTabBarTemplate {
-        let recommend = CPListTemplate(title: String(localized: "推荐"), sections: [])
+        let recommend = CPListTemplate(title: "Home", sections: [])
         recommend.tabImage = UIImage(systemName: "house")
         recommend.emptyViewTitleVariants = [String(localized: "正在加载推荐…")]
 
-        let curated = CPListTemplate(title: String(localized: "精选"), sections: [])
+        let curated = CPListTemplate(title: "Explore", sections: [])
         curated.tabImage = UIImage(systemName: "square.grid.2x2")
         curated.emptyViewTitleVariants = [String(localized: "正在加载精选…")]
 
-        let fm = CPListTemplate(title: String(localized: "漫游"), sections: [])
+        let fm = CPListTemplate(title: "Radio", sections: [])
         fm.tabImage = UIImage(systemName: "dot.radiowaves.left.and.right")
         fm.emptyViewTitleVariants = [String(localized: "请先登录账号")]
 
-        let library = CPListTemplate(title: String(localized: "我的"), sections: [])
+        let library = CPListTemplate(title: "Library", sections: [])
         library.tabImage = UIImage(systemName: "person.crop.circle")
         library.emptyViewTitleVariants = [String(localized: "请先登录账号")]
 
@@ -229,23 +224,13 @@ public final class CarPlayConnector: NSObject {
         // Up Next: CarPlay leaves this button dead unless the app both enables it and pushes its
         // own template from the observer callback below.
         nowPlaying.isUpNextButtonEnabled = true
-        nowPlaying.upNextTitle = String(localized: "播放队列")
+        nowPlaying.upNextTitle = "Up Next"
         nowPlaying.isAlbumArtistButtonEnabled = true
         nowPlaying.add(self)
 
-        // "Like" button — uses the system's "add to library" styled button.
-        let like = CPNowPlayingAddToLibraryButton(handler: { _ in
-            guard let trackID = PlayerService.shared.currentTrack?.id else { return }
-            Task { await AccountStore.shared.toggleLike(trackID: trackID) }
-        })
-        like.isEnabled = true
-        like.isSelected = PlayerService.shared.currentTrack
-            .map { AccountStore.shared.isLiked($0.id) } ?? false
-        self.likeButton = like
-
         // "Dislike" button — custom SF Symbol icon, only shown and enabled while FM mode is on.
         let dislike = CPNowPlayingImageButton(
-            image: UIImage(systemName: "hand.thumbsdown.fill")!,
+            image: nowPlayingGlyph("trash", active: false),
             handler: { _ in PlayerService.shared.fmTrash() }
         )
         dislike.isEnabled = PlayerService.shared.isFMMode
@@ -255,14 +240,21 @@ public final class CarPlayConnector: NSObject {
     }
 
     /// Recomputes the whole Now Playing button row from current player state.
-    private func refreshNowPlayingButtons() {
-        guard let likeButton, let dislikeButton else { return }
+    private func refreshNowPlayingButtons(likedOverride: Bool? = nil, hasTrackOverride: Bool? = nil) {
+        guard let dislikeButton else { return }
         let player = PlayerService.shared
         let isFMMode = player.isFMMode
 
         dislikeButton.isEnabled = isFMMode
 
-        var buttons: [CPNowPlayingButton] = [likeButton]
+        let hasTrack = hasTrackOverride ?? (player.currentTrack != nil)
+        let liked = likedOverride ?? (player.currentTrack.map { AccountStore.shared.isLiked($0.id) } ?? false)
+        let heart = CPNowPlayingImageButton(image: nowPlayingGlyph(liked ? "heart.fill" : "heart", active: liked)) { _ in
+            guard let trackID = PlayerService.shared.currentTrack?.id else { return }
+            Task { await AccountStore.shared.toggleLike(trackID: trackID) }
+        }
+        heart.isEnabled = hasTrack
+        var buttons: [CPNowPlayingButton] = [heart]
         if isFMMode {
             buttons.append(dislikeButton)
         } else {
@@ -293,10 +285,9 @@ public final class CarPlayConnector: NSObject {
     }
 
     private func nowPlayingGlyph(_ systemName: String, active: Bool) -> UIImage {
-        let config = UIImage.SymbolConfiguration(pointSize: 18, weight: active ? .bold : .regular)
-        let tint: UIColor = active ? .systemRed : .secondaryLabel
+        let config = UIImage.SymbolConfiguration(pointSize: 20, weight: active ? .semibold : .regular)
         return UIImage(systemName: systemName, withConfiguration: config)?
-            .withTintColor(tint, renderingMode: .alwaysOriginal)
+            .withRenderingMode(.alwaysTemplate)
             ?? UIImage()
     }
 
@@ -654,9 +645,10 @@ public final class CarPlayConnector: NSObject {
     private func updateLibraryTab() {
         guard let libraryTab else { return }
         let account = AccountStore.shared
+        let deviceSections = makeDeviceLibrarySections()
         guard account.isLoggedIn else {
-            libraryTab.updateSections([])
-            libraryTab.emptyViewTitleVariants = [String(localized: "请先登录账号")]
+            libraryTab.updateSections(deviceSections)
+            libraryTab.emptyViewTitleVariants = ["No music yet"]
             return
         }
         let model = CarPlayLibraryModel(
@@ -670,8 +662,40 @@ public final class CarPlayConnector: NSObject {
             onEntryTap: { [weak self] entry in self?.pushLibraryEntry(entry, liked: model.liked) },
             onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) }
         )
-        libraryTab.updateSections(sections)
+        libraryTab.updateSections(deviceSections + sections)
         libraryTab.emptyViewTitleVariants = [String(localized: "暂无内容")]
+    }
+
+    private func makeDeviceLibrarySections() -> [CPListSection] {
+        var rows: [CPListItem] = []
+        let favorites = DeviceLibrary.shared.favoriteTracks.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        func addRow(_ title: String, _ tracks: [Track]) {
+            let item = CPListItem(text: title, detailText: "\(tracks.count) songs")
+            item.handler = { [weak self] _, completion in
+                self?.pushDeviceTracks(title: title, tracks: tracks)
+                completion()
+            }
+            rows.append(item)
+        }
+        addRow("Liked Songs", favorites)
+        if MPMediaLibrary.authorizationStatus() == .authorized, SettingsManager.shared.appleProviderEnabled {
+            addRow("Apple Music Library", (MPMediaQuery.songs().items ?? []).map(\.kumoneTrack))
+        }
+        for list in DeviceLibrary.shared.lists.prefix(20) {
+            addRow(list.name, list.tracks)
+        }
+        return [CPListSection(items: rows, header: "On your iPhone", sectionIndexTitle: nil)]
+    }
+
+    private func pushDeviceTracks(title: String, tracks: [Track]) {
+        let template = CarPlayTemplateFactory.trackListTemplate(
+            title: title, trackCount: tracks.count, tracks: tracks,
+            onPlayAll: { PlayerService.shared.play(tracks: tracks, source: .none) },
+            onTrackTap: { track, allTracks in
+                PlayerService.shared.play(tracks: allTracks, source: .none, startAt: track)
+            }
+        )
+        interfaceController?.pushTemplate(template, animated: true, completion: nil)
     }
 
     private func pushLibraryEntry(_ entry: CarPlayLibraryEntry, liked: PlaylistSummary?) {

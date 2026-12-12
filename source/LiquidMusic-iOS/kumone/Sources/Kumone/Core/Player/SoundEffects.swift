@@ -14,23 +14,25 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
     case clearVocal
     case phonk
     case funk
+    case studio
     case custom
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .original: return String(localized: "原声")
-        case .pop: return String(localized: "流行")
-        case .rock: return String(localized: "摇滚")
-        case .electronic: return String(localized: "电子")
-        case .classical: return String(localized: "古典")
-        case .jazz: return String(localized: "爵士")
-        case .deepBass: return String(localized: "超重低音")
-        case .clearVocal: return String(localized: "清澈人声")
+        case .original: return "Original"
+        case .pop: return "Pop"
+        case .rock: return "Rock"
+        case .electronic: return "Electronic"
+        case .classical: return "Classical"
+        case .jazz: return "Jazz"
+        case .deepBass: return "Bass"
+        case .clearVocal: return "Vocal Boost"
         case .phonk: return "Phonk"
         case .funk: return "Funk"
-        case .custom: return String(localized: "自定义")
+        case .studio: return "Studio"
+        case .custom: return "Custom"
         }
     }
 
@@ -46,6 +48,7 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
         case .clearVocal: return "mic.fill"
         case .phonk: return "waveform.path"
         case .funk: return "music.note"
+        case .studio: return "slider.horizontal.3"
         case .custom: return "slider.vertical.3"
         }
     }
@@ -70,8 +73,9 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
             return String(localized: "收紧低频并抬升中高频，让歌声更靠前")
         case .phonk: return "Deep low end and crisp percussion"
         case .funk: return "Punchy bass and clear mids"
+        case .studio: return "Balanced studio monitoring"
         case .custom:
-            return String(localized: "按照均衡器设置调整各个频段")
+            return "Adjust each frequency band"
         }
     }
 
@@ -95,6 +99,7 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
             return EqualizerConfiguration(gains: [-2, -2, -1, 0, 1, 3, 4, 3, 1, 0])
         case .phonk: return EqualizerConfiguration(gains: [5, 4, 2, 0, -1, -1, 1, 2, 2, 1])
         case .funk: return EqualizerConfiguration(gains: [2, 4, 3, 1, 0, 1, 2, 1, 1, 0])
+        case .studio: return EqualizerConfiguration(gains: [0, 0, -1, -1, 0, 0, 1, 1, 0, 0])
         case .custom:
             return custom
         }
@@ -102,19 +107,30 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct EqualizerConfiguration: Equatable, Sendable {
-    static let frequencies: [Float] = [31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
+    static let frequencies: [Float] = [20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000, 5_000, 6_300, 8_000, 10_000, 12_500, 16_000, 20_000]
     static let gainRange: ClosedRange<Float> = -12...12
-    static let bandCount = 10
+    static let bandCount = 31
     static let flat = EqualizerConfiguration(gains: [Float](repeating: 0, count: bandCount))
 
     let gains: [Float]
 
     init(gains: [Float]) {
-        guard gains.count == Self.bandCount, gains.allSatisfy(\.isFinite) else {
+        // Interpolate the previous octave-band presets and persisted custom curves.
+        let expanded: [Float]
+        if gains.count == 10 {
+            expanded = Self.frequencies.map { f in
+                let position = min(9, max(0, log2(Double(f) / 31)))
+                let lower = Int(position)
+                let upper = min(9, lower + 1)
+                let mix = Float(position - Double(lower))
+                return gains[lower] * (1 - mix) + gains[upper] * mix
+            }
+        } else { expanded = gains }
+        guard expanded.count == Self.bandCount, expanded.allSatisfy(\.isFinite) else {
             self.gains = [Float](repeating: 0, count: Self.bandCount)
             return
         }
-        self.gains = gains.map { min(max($0, Self.gainRange.lowerBound), Self.gainRange.upperBound) }
+        self.gains = expanded.map { min(max($0, Self.gainRange.lowerBound), Self.gainRange.upperBound) }
     }
 
     init(storedValues: [Any]?) {
@@ -186,7 +202,7 @@ enum SoundEffectParameterStore {
 
 // MARK: - Real-time equalizer
 
-/// Fixed-storage 10-band equalizer used by the iOS MTAudioProcessingTap.
+/// Fixed-storage 31-band equalizer used by the iOS MTAudioProcessingTap.
 /// Configuration and allocation happen in `configure`; `process` only reads
 /// atomics and mutates preallocated arrays.
 final class GraphicEqualizerDSP: @unchecked Sendable {
@@ -207,11 +223,37 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
     private var smoothingFramesRemaining = 0
     private var lastRevision = UInt32.max
     private var hasFilterHistory = false
+    private var normGain: Float = 1
+    private var averagedPower: Float = 0
+    private var kShelf = BiquadCoefficients.identity
+    private var kHighPass = BiquadCoefficients.identity
+    private var kSL = BiquadState.zero, kSR = BiquadState.zero
+    private var kHL = BiquadState.zero, kHR = BiquadState.zero
+    private var stereoWidth: Float = 1
+    private var reverbMix: Float = 0
+    private var delayL: [Float] = []
+    private var delayR: [Float] = []
+    private var delayIndex = 0
 
     func configure(format: AudioStreamBasicDescription) {
         let nextSampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
         let nextChannelCount = max(1, Int(format.mChannelsPerFrame))
         sampleRate = nextSampleRate
+        delayL = [Float](repeating: 0, count: max(1, Int(sampleRate * 0.047)))
+        delayR = [Float](repeating: 0, count: max(1, Int(sampleRate * 0.053)))
+        delayIndex = 0
+        normGain = 1
+        averagedPower = 0
+        let k = tan(Double.pi * 1681.974450955533 / sampleRate)
+        let q = 0.7071752369554196, vh = pow(10.0, 3.999843853973347 / 20), vb = pow(vh, 0.4996667741545416)
+        let d = 1 + k / q + k * k
+        kShelf = BiquadCoefficients(b0: Float((vh + vb*k/q + k*k)/d), b1: Float(2*(k*k-vh)/d), b2: Float((vh-vb*k/q+k*k)/d), a1: Float(2*(k*k-1)/d), a2: Float((1-k/q+k*k)/d))
+        let h = tan(Double.pi * 38.13547087602444 / sampleRate), hq = 0.5003270373238773
+        let hd = 1 + h/hq + h*h
+        kHighPass = BiquadCoefficients(b0: 1, b1: -2, b2: 1, a1: Float(2*(h*h-1)/hd), a2: Float((1-h/hq+h*h)/hd))
+        kSL = .zero; kSR = .zero; kHL = .zero; kHR = .zero
+        stereoWidth = 1
+        reverbMix = 0
         channelCount = nextChannelCount
         isInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
         states = [BiquadState](
@@ -240,7 +282,12 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
         let transparent = currentGains.allSatisfy { abs($0) < Self.epsilon }
             && abs(currentPreampDB) < Self.epsilon
             && smoothingFramesRemaining == 0
-        if transparent {
+        let width = KumoneStudioWidth()
+        let wet = KumoneStudioReverb()
+        let normalize = KumoneStudioNormalize()
+        let studioActive = channelCount == 2 && (abs(width - 1) >= 0.001 || wet >= 0.001 || normalize
+            || abs(normGain - 1) >= 0.001 || abs(stereoWidth - 1) >= 0.001 || reverbMix >= 0.001)
+        if transparent && !studioActive {
             if hasFilterHistory { reset() }
             return
         }
@@ -270,7 +317,71 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
                                channel: channel, preamp: preamp)
             }
         }
+        if studioActive {
+            if isInterleaved, let first = buffers.first, first.mNumberChannels == 2, let raw = first.mData {
+                let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+                let p = raw.bindMemory(to: Float.self, capacity: count)
+                processStereo(p, p.advanced(by: 1), stride: 2, frames: min(requestedFrames, count / 2), width: width, wet: wet, normalize: normalize)
+            } else if !isInterleaved, buffers.count >= 2, let l = buffers[0].mData, let r = buffers[1].mData {
+                let lc = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
+                let rc = Int(buffers[1].mDataByteSize) / MemoryLayout<Float>.size
+                processStereo(l.bindMemory(to: Float.self, capacity: lc), r.bindMemory(to: Float.self, capacity: rc), stride: 1, frames: min(requestedFrames, min(lc, rc)), width: width, wet: wet, normalize: normalize)
+            }
+        }
         hasFilterHistory = true
+    }
+
+    private static func meterFilter(_ x: Float, _ c: BiquadCoefficients, _ state: inout BiquadState) -> Float {
+        let y = c.b0*x + state.z1
+        state.z1 = c.b1*x - c.a1*y + state.z2
+        state.z2 = c.b2*x - c.a2*y
+        return y
+    }
+
+    private func processStereo(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, stride: Int, frames: Int, width: Float, wet: Float, normalize: Bool) {
+        guard frames > 0, !delayL.isEmpty, !delayR.isEmpty else { return }
+        var sum: Float = 0
+        var peak: Float = 0
+        for i in 0..<frames {
+            let a = l[i * stride], b = r[i * stride]
+            if normalize {
+                let la = Self.meterFilter(a, kShelf, &kSL)
+                let rb = Self.meterFilter(b, kShelf, &kSR)
+                let ka = Self.meterFilter(la, kHighPass, &kHL)
+                let kb = Self.meterFilter(rb, kHighPass, &kHR)
+                sum += ka * ka + kb * kb
+            }
+            peak = max(peak, max(abs(a), abs(b)))
+        }
+        let blockPower = sum / Float(frames * 2)
+        let energyBlend = Float(1 - exp(-Double(frames) / (sampleRate * 3)))
+        if blockPower > 0.000064 {
+            averagedPower = averagedPower > 0 ? averagedPower + (blockPower - averagedPower) * energyBlend : blockPower
+        }
+        let lufs = -0.691 + 10 * log10f(max(0.0000001, 2 * averagedPower))
+        let desired: Float = normalize && averagedPower > 0.000064 ? min(2, max(0.35, powf(10, (-14 - lufs) / 20))) : 1
+        let target = normalize ? min(desired, 0.95 / max(peak, 0.001)) : 1
+        let smooth = Float(1 - exp(-Double(frames) / (sampleRate * 0.8)))
+        normGain += (target - normGain) * smooth
+        let fade = Float(1 - exp(-Double(frames) / (sampleRate * 0.05)))
+        stereoWidth += (width - stereoWidth) * fade
+        reverbMix += (wet - reverbMix) * fade
+        for i in 0..<frames {
+            let index = i * stride
+            let a = l[index], b = r[index]
+            let mid = (a + b) * 0.5, side = (a - b) * 0.5 * stereoWidth
+            let li = delayIndex % delayL.count, ri = delayIndex % delayR.count
+            let dl = delayL[li], dr = delayR[ri]
+            delayL[li] = mid + side + dr * 0.33
+            delayR[ri] = mid - side + dl * 0.33
+            delayIndex += 1
+            if delayIndex >= 1_000_000_000 { delayIndex = 0 }
+            let left = ((mid + side) * (1 - reverbMix) + dl * reverbMix) * normGain
+            let right = ((mid - side) * (1 - reverbMix) + dr * reverbMix) * normGain
+            let ceiling = max(1, max(abs(left), abs(right)) / 0.98)
+            l[index] = left / ceiling
+            r[index] = right / ceiling
+        }
     }
 
     private func adoptPublishedTarget(force: Bool) {
@@ -333,6 +444,7 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
                     for band in 0..<EqualizerConfiguration.bandCount {
                         let coefficient = coefficients[band]
                         let stateIndex = stateOffset + band
+                        if coefficient == .identity { states[stateIndex] = .zero; continue }
                         var state = states[stateIndex]
                         let output = coefficient.b0 * value + state.z1
                         state.z1 = coefficient.b1 * value - coefficient.a1 * output + state.z2
@@ -365,7 +477,7 @@ private struct BiquadState {
 }
 
 enum EqualizerMath {
-    static let q = 1.4
+    static let q = 4.32
 
     static func peakingCoefficients(frequency: Double, gainDB: Double,
                                     sampleRate: Double) -> BiquadCoefficients {
@@ -435,3 +547,14 @@ enum EqualizerMath {
         return 20 * log10(max(numerator / denominator, 1e-12))
     }
 }
+
+#if os(iOS)
+enum SosyStudioPreferences {
+    static func publish() {
+        let d = UserDefaults.standard
+        let width = d.object(forKey: "sosy.stereoWidth") as? Double ?? 1
+        let reverb = d.object(forKey: "sosy.reverb") as? Double ?? 0
+        KumoneStudioSet(Float(min(1.6, max(0, width))), Float(min(0.35, max(0, reverb))), d.bool(forKey: "sosy.normalize"))
+    }
+}
+#endif

@@ -74,3 +74,15 @@ void KumoneEqualizerReset(void) {
     float gains[KUMONE_EQUALIZER_BAND_COUNT] = {0};
     KumoneEqualizerPublish(gains, 0, true);
 }
+
+static _Atomic(uint32_t) studioWidth = 0x3f800000U;
+static _Atomic(uint32_t) studioReverb = 0;
+static _Atomic(bool) studioNormalize = false;
+void KumoneStudioSet(float width, float reverb, bool normalize) {
+    atomic_store(&studioWidth, bitsFromFloat(width));
+    atomic_store(&studioReverb, bitsFromFloat(reverb));
+    atomic_store(&studioNormalize, normalize);
+}
+float KumoneStudioWidth(void) { return floatFromBits(atomic_load(&studioWidth)); }
+float KumoneStudioReverb(void) { return floatFromBits(atomic_load(&studioReverb)); }
+bool KumoneStudioNormalize(void) { return atomic_load(&studioNormalize); }

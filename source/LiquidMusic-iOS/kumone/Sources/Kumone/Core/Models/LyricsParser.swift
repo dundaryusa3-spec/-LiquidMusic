@@ -31,6 +31,29 @@ struct LyricLine: Identifiable, Hashable {
     /// joined is exactly `text`, so the wipe maps one opacity to one
     /// character. Nil when the line has nothing to sing (no letters).
     var words: [LyricWord]?
+    /// One opacity per grapheme in the displayed text. Spaces and punctuation
+    /// follow the preceding grapheme across word boundaries.
+    func karaokeAlphas(words: [LyricWord], at time: TimeInterval) -> [Double] {
+        let unsung = 0.28
+        var alpha = unsung
+        var values: [Double] = []
+        values.reserveCapacity(text.count)
+        for word in words {
+            let characters = Array(word.text)
+            let letterCount = characters.count { $0.isLetter || $0.isNumber }
+            let step = max(0.06, word.duration) / Double(max(1, letterCount))
+            var index = 0
+            for character in characters {
+                if character.isLetter || character.isNumber {
+                    let start = word.start + Double(index) * step
+                    alpha = time >= start ? 1 : unsung
+                    index += 1
+                }
+                values.append(alpha)
+            }
+        }
+        return values
+    }
 }
 
 struct ParsedLyrics: Hashable {

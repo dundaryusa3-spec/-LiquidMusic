@@ -73,14 +73,14 @@ private struct KaraokeLineContent {
     private var line: LyricLine?
     private var words: [LyricWord] = []
     private var style: RubyAttributedString.Style?
-    private var lastQuantizedAlphas: [Int] = []
+    private var lastAlphas: [Double] = []
 
     mutating func update(line: LyricLine, words: [LyricWord], size: CGFloat,
                          weight: Font.Weight, color: PlatformColor,
                          alignment: NSTextAlignment, rounded: Bool) {
         self.line = line
         self.words = words
-        lastQuantizedAlphas = []
+        lastAlphas = []
         style = RubyAttributedString.Style(
             size: size,
             weight: weight.platform,
@@ -94,19 +94,15 @@ private struct KaraokeLineContent {
 
     func attributed(at time: TimeInterval) -> NSAttributedString? {
         guard let line, let style else { return nil }
-        let alphas = LyricMainText.alphas(for: line, words: words, at: time)
+        let alphas = line.karaokeAlphas(words: words, at: time)
         return RubyAttributedString.make(segments(for: line), style: style, alphas: alphas)
     }
 
-    /// Whether the wipe has visibly moved since the last redraw, judged in
-    /// 1/64 alpha steps: the line holds still for whole seconds at a time, and
-    /// there is no reason to rebuild the Core Text line on those frames.
     mutating func wipeHasMoved(at time: TimeInterval) -> Bool {
         guard let line, !words.isEmpty else { return false }
-        let quantized = LyricMainText.alphas(for: line, words: words, at: time)
-            .map { Int(($0 * 64).rounded()) }
-        guard quantized != lastQuantizedAlphas else { return false }
-        lastQuantizedAlphas = quantized
+        let alphas = line.karaokeAlphas(words: words, at: time)
+        guard alphas != lastAlphas else { return false }
+        lastAlphas = alphas
         return true
     }
 
@@ -184,7 +180,7 @@ final class KaraokeLineView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext,
-              let attributed = content.attributed(at: PlayerService.shared.livePlaybackTime + 0.40)
+              let attributed = content.attributed(at: PlayerService.shared.livePlaybackTime + (UserDefaults.standard.object(forKey: "sosy.lyricsLead") as? Double ?? 0.0))
         else { return }
         RubyAttributedString.draw(attributed, in: bounds, context: context)
     }
@@ -208,7 +204,7 @@ final class KaraokeLineView: NSView {
         // 30 fps is indistinguishable, and frames whose opacities have not
         // moved are skipped outright.
         guard now - lastDraw >= 1.0 / 30 else { return }
-        guard content.wipeHasMoved(at: PlayerService.shared.livePlaybackTime + 0.40) else { return }
+        guard content.wipeHasMoved(at: PlayerService.shared.livePlaybackTime + (UserDefaults.standard.object(forKey: "sosy.lyricsLead") as? Double ?? 0.0)) else { return }
         lastDraw = now
         needsDisplay = true
     }
@@ -267,7 +263,7 @@ final class KaraokeLineView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext(),
-              let attributed = content.attributed(at: PlayerService.shared.livePlaybackTime + 0.40)
+              let attributed = content.attributed(at: PlayerService.shared.livePlaybackTime + (UserDefaults.standard.object(forKey: "sosy.lyricsLead") as? Double ?? 0.0))
         else { return }
         context.saveGState()
         context.textMatrix = .identity
@@ -281,7 +277,8 @@ final class KaraokeLineView: UIView {
     private func startDisplayLink() {
         guard window != nil, displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.preferredFramesPerSecond = 30
+        let maximum = Float(window?.screen.maximumFramesPerSecond ?? 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: maximum, preferred: maximum)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -292,7 +289,7 @@ final class KaraokeLineView: UIView {
     }
 
     @objc private func step(_ link: CADisplayLink) {
-        guard content.wipeHasMoved(at: PlayerService.shared.livePlaybackTime + 0.40) else { return }
+        guard content.wipeHasMoved(at: PlayerService.shared.livePlaybackTime + (UserDefaults.standard.object(forKey: "sosy.lyricsLead") as? Double ?? 0.0)) else { return }
         setNeedsDisplay()
     }
 }

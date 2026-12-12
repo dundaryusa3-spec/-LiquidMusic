@@ -148,7 +148,7 @@ struct SettingsView: View {
                 #if os(iOS)
                 Toggle("Apple Music", isOn: $appleSource)
                 #endif
-                if settings.enableUnblock {
+                if true {
                     ForEach(AudioSourceID.allCases, id: \.self) { source in
                         Toggle(source.displayName, isOn: Binding(
                             get: { settings.enabledAudioSourceIDs.contains(source) },
@@ -164,6 +164,8 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("Audio Sources")
+            } footer: {
+                Text("Apple Music, Audius, pyncmd, Kugou and Kuwo. Audius matches publicly streamable tracks.")
             }
 
             Section("Appearance") {
@@ -353,7 +355,7 @@ struct SettingsView: View {
     /// Sparkle on macOS; on iOS only sideload builds carry an updater.
     private var showsUpdateControls: Bool {
         #if os(iOS)
-        return DistributionChannel.current.allowsSelfUpdate
+        return false
         #else
         return true
         #endif

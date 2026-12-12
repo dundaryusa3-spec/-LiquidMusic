@@ -15,6 +15,7 @@
 # Environment:
 #   KUMONE_TEAM_ID   Apple Developer team ID (required unless
 #                    ios/Config/TestFlight.local.xcconfig sets DEVELOPMENT_TEAM)
+#   KUMONE_BUNDLE_ID   Override the bundle ID with the registered App ID.
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH
 #                    App Store Connect API key, used for automatic provisioning
 #                    and for --upload. Without it Xcode's signed-in account is used.
@@ -62,6 +63,11 @@ elif [ "$UPLOAD" -eq 1 ]; then
   echo "note: no App Store Connect API key in the environment; the upload will use Xcode's signed-in account" >&2
 fi
 
+SIGNING=(DEVELOPMENT_TEAM="$TEAM_ID")
+if [ -n "${KUMONE_BUNDLE_ID:-}" ]; then
+  SIGNING+=(PRODUCT_BUNDLE_IDENTIFIER="$KUMONE_BUNDLE_ID")
+fi
+
 OUT=".build/testflight"
 ARCHIVE="$OUT/Kumone.xcarchive"
 EXPORT="$OUT/export"
@@ -79,7 +85,7 @@ xcodebuild archive \
   -configuration TestFlight -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" \
   -allowProvisioningUpdates "${AUTH[@]}" \
-  DEVELOPMENT_TEAM="$TEAM_ID" \
+  "${SIGNING[@]}" \
   MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
   | tail -20
 

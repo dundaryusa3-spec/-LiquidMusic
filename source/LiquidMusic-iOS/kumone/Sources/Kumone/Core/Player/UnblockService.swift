@@ -7,6 +7,7 @@ enum UnblockService {
     private static let log = Logger(subsystem: "sb.moe.kumone", category: "audio-source")
     private static let httpClient = AudioSourceClient.shared
     private static let fallbackProviders: [any AudioSourceProvider] = [
+        AudiusAudioSourceProvider(),
         KugouAudioSourceProvider(),
         KuwoAudioSourceProvider(),
     ]
