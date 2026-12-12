@@ -11,7 +11,7 @@ cleanup() {
 trap cleanup EXIT
 cp ../Package.iphone.swift Package.swift
 
-BUILD_SETTINGS=()
+BUILD_SETTINGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 if [ -n "${SOSYMIX_BUNDLE_ID:-}" ]; then
     if [[ ! "$SOSYMIX_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
         echo "error: supply the registered iOS bundle identifier" >&2
@@ -25,7 +25,7 @@ fi
 xcodebuild -version
 xcodebuild -workspace ios/KumoneIOS.xcworkspace -scheme KumoneIOS \
     -configuration Release -destination 'generic/platform=iOS' \
-    -derivedDataPath "$work/derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    -derivedDataPath "$work/derived" \
     KUMONE_INFOPLIST_FILE=Config/Info.plist KUMONE_ENTITLEMENTS_FILE=Config/KumoneIOS.entitlements \
     MARKETING_VERSION="${SOSYMIX_VERSION:-0.3.38}" CURRENT_PROJECT_VERSION="${SOSYMIX_BUILD_NUMBER:-16}" \
     "${BUILD_SETTINGS[@]}" build

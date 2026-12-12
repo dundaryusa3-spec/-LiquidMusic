@@ -57,9 +57,9 @@ if [ -z "$TEAM_ID" ] && [ -f ios/Config/TestFlight.local.xcconfig ]; then
 fi
 [ -n "$TEAM_ID" ] || { echo "error: set KUMONE_TEAM_ID or DEVELOPMENT_TEAM in ios/Config/TestFlight.local.xcconfig" >&2; exit 2; }
 
-AUTH=()
+AUTH=(-allowProvisioningUpdates)
 if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ] && [ -n "${ASC_KEY_PATH:-}" ]; then
-  AUTH=(-authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" -authenticationKeyPath "$ASC_KEY_PATH")
+  AUTH+=(-authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" -authenticationKeyPath "$ASC_KEY_PATH")
 elif [ "$UPLOAD" -eq 1 ]; then
   echo "note: no App Store Connect API key in the environment; the upload will use Xcode's signed-in account" >&2
 fi
@@ -85,7 +85,7 @@ xcodebuild archive \
   -workspace ios/KumoneIOS.xcworkspace -scheme KumoneIOS \
   -configuration TestFlight -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" \
-  -allowProvisioningUpdates "${AUTH[@]}" \
+  "${AUTH[@]}" \
   "${SIGNING[@]}" \
   MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
   | tail -20
@@ -135,7 +135,7 @@ echo "==> Exporting ($DESTINATION)"
 xcodebuild -exportArchive \
   -archivePath "$ARCHIVE" -exportOptionsPlist "$OUT/ExportOptions.plist" \
   -exportPath "$EXPORT" \
-  -allowProvisioningUpdates "${AUTH[@]}" \
+  "${AUTH[@]}" \
   | tail -20
 
 if [ "$UPLOAD" -eq 1 ]; then
