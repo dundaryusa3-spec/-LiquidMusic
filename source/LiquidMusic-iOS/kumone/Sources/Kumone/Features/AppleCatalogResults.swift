@@ -9,6 +9,7 @@ struct AppleResult: Identifiable {
     let artist: String
     let durationMS: Int
     let artwork: URL?
+    var isrc: String? = nil
     var track: Track? {
         guard let number = Int(id), number > 0 else { return nil }
         return Track(appleID: -number, catalog: id, library: nil, title: title, artist: artist,
@@ -59,7 +60,7 @@ enum AppleCatalogLookup {
                 request.limit = 25
                 let response = try await request.response()
                 return response.songs.map { AppleResult(id: $0.id.rawValue, title: $0.title, artist: $0.artistName, durationMS: Int(($0.duration ?? 0) * 1000),
-                                                        artwork: $0.artwork?.url(width: 640, height: 640)) }
+                                                        artwork: $0.artwork?.url(width: 1280, height: 1280), isrc: $0.isrc) }
             } catch { try Task.checkCancellation(); nextMusicKitAttempt = Date().addingTimeInterval(60) }
         }
         // Resigned builds can lack MusicKit developer-token provisioning.

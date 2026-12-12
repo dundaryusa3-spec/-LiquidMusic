@@ -3,6 +3,7 @@ import Combine
 import AVFoundation
 import AudioToolbox
 import MediaPlayer
+import MediaAccessibility
 import MusicKit
 import Foundation
 import OSLog
@@ -174,7 +175,93 @@ final class PlayerService: ObservableObject {
 
     private let engine = AVPlayer()
     @Published private(set) var studioRate: Float = 1
-    @Published private(set) var actualAudioFormat = "Not measured"
+    @Published private(set) var actualAudioFormat = "Not reported"
+    @Published private(set) var availableAudioFormats: [String] = []
+    @Published private(set) var sourceRescue: SourceRescue?
+    @Published private(set) var supportsTrackHaptics = false
+    private var recordingISRC: String?
+    private var failedToEndObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
+    private var stallCheck: Task<Void, Never>?
+    private var lyricTimeObserver: Any?
+    private var lyricPreparation: Task<Void, Never>?
+
+    struct SourceRescue: Identifiable {
+        let id = UUID()
+        let track: Track
+        let position: TimeInterval
+        let reason: String?
+        let isrc: String?
+    }
+
+    struct RescueMatch: Identifiable {
+        let track: Track
+        let source: String
+        let verified: Bool
+        var stream: ResolvedAudioSource? = nil
+        var id: String { "\(source):\(track.id)" }
+    }
+
+    func retrySource() {
+        guard let rescue = sourceRescue else { return }
+        startPlaying(rescue.track, resumeAt: rescue.position)
+    }
+
+    func skipRescueTrack() {
+        sourceRescue = nil
+        next()
+    }
+
+    func selectRescueMatch(_ match: RescueMatch, for rescue: SourceRescue) {
+        guard sourceRescue?.id == rescue.id else { return }
+        startPlaying(match.track, resumeAt: match.verified ? rescue.position : 0, selectedStream: match.stream)
+    }
+
+    func findRescueMatches(for rescue: SourceRescue) async -> [RescueMatch] {
+        guard !usesOfflineQueue else { return [] }
+        let track = rescue.track
+        let keyword = AudioSourceTrackMatcher.keyword(for: track)
+        async let apple = try? AppleCatalogLookup.search(keyword)
+        async let netease = try? MusicAPI.search(keyword, type: .songs, limit: 12)
+        var enabledSources = SettingsManager.shared.enableUnblock ? SettingsManager.shared.enabledAudioSourceIDs : []
+        if track.appleCatalogID != nil || track.appleLibraryID != nil { enabledSources.remove(.pyncmd) }
+        let providerIDs = enabledSources
+        async let alternative = UnblockService.resolve(track, enabledSources: providerIDs, excluding: [])
+        var matches: [RescueMatch] = []
+        for result in await apple ?? [] {
+            guard let candidate = result.track, candidate.id != track.id else { continue }
+            let verified = Self.rescueMatches(track: track, isrc: rescue.isrc, candidate: candidate, candidateISRC: result.isrc)
+            matches.append(RescueMatch(track: candidate, source: "Apple Music", verified: verified))
+        }
+        for candidate in (await netease)?.songs ?? [] where candidate.id != track.id {
+            let verified = Self.rescueMatches(track: track, isrc: rescue.isrc, candidate: candidate, candidateISRC: nil)
+            matches.append(RescueMatch(track: candidate, source: "NetEase Cloud Music", verified: verified))
+        }
+        if let stream = (await alternative).source {
+            matches.append(RescueMatch(track: track, source: stream.displayName, verified: false, stream: stream))
+        }
+        guard sourceRescue?.id == rescue.id, !Task.isCancelled else { return [] }
+        return matches.sorted { $0.verified && !$1.verified }
+    }
+
+    private static func rescueMatches(track: Track, isrc: String?, candidate: Track, candidateISRC: String?) -> Bool {
+        guard track.durationMS > 0, candidate.durationMS > 0,
+              abs(candidate.durationMS - track.durationMS) <= 2_000 else { return false }
+        if let isrc, let candidateISRC, isrc.uppercased() != candidateISRC.uppercased() { return false }
+        return AudioSourceTrackMatcher.matches(track: track, title: candidate.name, artist: candidate.artistNames, durationMS: candidate.durationMS)
+    }
+
+    private func recordHapticsISRC(_ code: String?, generation: Int) {
+        recordingISRC = code
+        guard #available(iOS 18, *), let code, !code.isEmpty else { return }
+        MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] available in
+            Task { @MainActor in
+                guard let self, self.resolveGeneration == generation, self.recordingISRC == code else { return }
+                self.supportsTrackHaptics = available && MAMusicHapticsManager.shared.isActive
+                if available { NowPlayingManager.shared.setMusicHapticsRecording(code) }
+            }
+        }
+    }
 
     func setStudioRate(_ rate: Float) {
         guard !appleTransport else { return }
@@ -309,11 +396,10 @@ final class PlayerService: ObservableObject {
 
     /// Live playback position straight from the player, for smooth per-frame
     /// karaoke highlighting (the published `progress` is intentionally coarse).
-    private var appleClockSampledAt: TimeInterval = 0
     var livePlaybackTime: TimeInterval {
         if appleTransport {
-            let elapsed = isPlaying ? min(0.30, max(0, ProcessInfo.processInfo.systemUptime - appleClockSampledAt)) : 0
-            return progress + elapsed
+            let position = applePlaybackTime
+            return position.isFinite && position >= 0 ? position : progress
         }
         let t = engine.currentTime().seconds
         return t.isFinite ? t : progress
@@ -356,7 +442,6 @@ final class PlayerService: ObservableObject {
             else { applePlayer.currentPlaybackTime = newValue }
         }
     }
-    private var consecutiveFailures = 0
     /// Why the last playback URL request failed, when it failed in transit
     /// or the service refused it, rather than answering with no URL. Named
     /// in the 无法播放 toast, as on macOS (#209).
@@ -365,15 +450,11 @@ final class PlayerService: ObservableObject {
     /// when the song itself shows no reason it can't be played.
     private var lastRefusalCode: Int?
     private static let resolveLog = Logger(subsystem: "sb.moe.kumone", category: "playback")
-    private var attemptedUnblockSources: Set<AudioSourceID> = []
     private var currentUnblockSourceID: AudioSourceID?
     /// The resolve generation that already spent its one reload after a
     /// failed item, so a reload that fails too gives up instead of looping.
     private var itemRetryGeneration: Int?
     private var directRetries: Set<URL> = []
-    /// Set when a failure skips to the next song, so that skip keeps counting
-    /// toward the stop after five in a row instead of resetting it.
-    private var advancingAfterFailure = false
     private var scrobbled = false
     private var startScrobbled = false
 
@@ -389,10 +470,6 @@ final class PlayerService: ObservableObject {
     private var networkState = DownloadNetworkState.unknown
     private var networkObservation: AnyCancellable?
     private var offlineActivatedScope: String?
-    /// Set by an automatic advance and consumed by `startPlaying`: a song that
-    /// turns out to be missing offline is skipped rather than reported.
-    private var pendingAutoAdvance = false
-    private var currentWasAdvanced = false
 
     // MARK: - Queue prefetch (song cache)
 
@@ -461,7 +538,6 @@ final class PlayerService: ObservableObject {
                 // Lyrics need this cadence to stay in sync; the cursor itself
                 // only publishes when the line actually changes.
                 ListeningStats.shared.sample(self.currentTrack, position: seconds, playing: self.isPlaying && self.engine.rate > 0 && !self.isBuffering)
-                self.updateLyricsCursor(at: seconds)
                 if self.isPlaying {
                     self.updateStudioBeat(at: seconds)
                     self.updateCrossfade(at: seconds)
@@ -477,17 +553,22 @@ final class PlayerService: ObservableObject {
                 // whole tree each time — to move the thumb a fraction of a
                 // pixel. Half a second is still smoother than the eye needs.
                 if abs(seconds - self.progress) > 0.45 {
-                    if let bps = self.engine.currentItem?.accessLog()?.events.last?.indicatedBitrate, bps.isFinite, bps > 0 {
-                        if self.actualAudioFormat == "Not measured" || self.actualAudioFormat.hasPrefix("Stream ") {
-                            self.actualAudioFormat = "Stream \(Int(bps / 1000)) kbps (indicated)"
-                        }
-                    }
                     self.progress = seconds
                     NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? Double(self.studioRate) : 0)
                 }
                 if self.isPlaying, self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
                     self.persistState()
                 }
+            }
+        }
+
+        lyricTimeObserver = engine.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 60), queue: .main
+        ) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, !self.appleTransport, !self.isScrubbing, self.lyrics != nil,
+                      time.seconds.isFinite else { return }
+                self.updateLyricsCursor(at: time.seconds)
             }
         }
 
@@ -591,6 +672,10 @@ final class PlayerService: ObservableObject {
 
     func togglePlayPause() {
         guard let track = currentTrack else { return }
+        if sourceRescue != nil {
+            retrySource()
+            return
+        }
         if isPlaying {
             pause()
             return
@@ -860,7 +945,6 @@ final class PlayerService: ObservableObject {
         }
         guard !fmUpcoming.isEmpty else { return }
         let track = fmUpcoming.removeFirst()
-        pendingAutoAdvance = true
         startPlaying(track)
         if fmUpcoming.count < 1 {
             if let more = try? await fmTracks() {
@@ -873,7 +957,6 @@ final class PlayerService: ObservableObject {
 
     private func advanceToNext(userInitiated: Bool) {
         if usesOfflineQueue, !nextCandidates().isEmpty {
-            pendingAutoAdvance = !userInitiated
             advanceOffline()
             return
         }
@@ -883,7 +966,6 @@ final class PlayerService: ObservableObject {
         }
         if !playNextList.isEmpty {
             let track = playNextList.removeFirst()
-            pendingAutoAdvance = !userInitiated
             startPlaying(track)
             return
         }
@@ -908,7 +990,6 @@ final class PlayerService: ObservableObject {
             idx = 0
         }
         currentIndex = idx
-        pendingAutoAdvance = !userInitiated
         startPlaying(activeQueue[idx])
     }
 
@@ -954,7 +1035,6 @@ final class PlayerService: ObservableObject {
                 case .queue(let index): currentIndex = index
                 case .fm: cancelCrossfade(); advanceToNext(userInitiated: false); return
                 }
-                pendingAutoAdvance = true
                 startPlaying(candidate.track, resumeAt: position)
                 return
             }
@@ -966,7 +1046,8 @@ final class PlayerService: ObservableObject {
     // MARK: - Source resolution
 
     private func startPlaying(_ track: Track,
-                              localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0) {
+                              localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0,
+                              selectedStream: ResolvedAudioSource? = nil) {
         cancelCrossfade()
         stopAppleTransport()
         SettingsManager.shared.updateSmartBass(level: nil)
@@ -978,8 +1059,6 @@ final class PlayerService: ObservableObject {
         offlineScan = nil
         offlineScanID = UUID()
         offlineIssue = nil
-        currentWasAdvanced = pendingAutoAdvance
-        pendingAutoAdvance = false
         pendingAudioResourceLoader?.cancel()
         pendingAudioResourceLoader = nil
         scrobbleIfNeeded(completed: false)
@@ -990,15 +1069,20 @@ final class PlayerService: ObservableObject {
             engine.replaceCurrentItem(with: nil)
             releaseCurrentPlaybackResources()
         }
+        sourceRescue = nil
+        stallCheck?.cancel()
+        lyricPreparation?.cancel()
+        availableAudioFormats = []
+        supportsTrackHaptics = false
+        recordingISRC = nil
         currentTrack = track
         playbackAccountID = AccountStore.shared.profile?.userId
         progress = resumeAt
         duration = track.duration
         servedQuality = nil
-        actualAudioFormat = "Not measured"
+        actualAudioFormat = "Not reported"
         unblockSource = nil
         currentUnblockSourceID = nil
-        attemptedUnblockSources.removeAll()
         directRetries.removeAll()
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
@@ -1014,21 +1098,32 @@ final class PlayerService: ObservableObject {
         AudioSpectrum.shared.beginPreparing()
         resolveGeneration += 1
         let generation = resolveGeneration
-        if advancingAfterFailure {
-            advancingAfterFailure = false
-        } else {
-            consecutiveFailures = 0
-        }
-
         NowPlayingManager.shared.updateMetadata(for: track, duration: track.duration)
         persistState()
 
-        Task {
-            await resolveAndLoad(track, generation: generation, localLease: localLease, resumeAt: resumeAt)
-        }
-        Task {
+        lyricPreparation = Task {
             await loadLyrics(for: track, generation: generation)
         }
+        Task {
+            guard generation == resolveGeneration, isPlaying else { return }
+            if let selectedStream {
+                currentUnblockSourceID = selectedStream.id
+                unblockSource = selectedStream.displayName
+                _ = await loadResolvedURL(track, url: selectedStream.url, durationMS: nil, generation: generation, resumeAt: resumeAt)
+            } else {
+                await resolveAndLoad(track, generation: generation, localLease: localLease, resumeAt: resumeAt)
+            }
+        }
+    }
+
+    // Start the lyric request with source resolution and allow a short grace
+    // period before audible playback for already-fetched timestamps.
+    private func waitForLyrics(generation: Int) async -> Bool {
+        for _ in 0..<60 {
+            if lyrics != nil || generation != resolveGeneration || !isPlaying || Task.isCancelled { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return generation == resolveGeneration && isPlaying && !Task.isCancelled
     }
 
     /// - Parameter skipsLocalCopies: set when the downloaded or cached copy
@@ -1039,7 +1134,7 @@ final class PlayerService: ObservableObject {
                                 skipsLocalCopies: Bool = false,
                                 resumeAt: TimeInterval = 0) async {
         let quality = SettingsManager.shared.audioQuality.rawValue
-        let allowsUnblock = SettingsManager.shared.canResolveUnblockedTracks
+        let allowsUnblock = false
         let cacheEnabled = SettingsManager.shared.enableAudioCache && !skipsLocalCopies
         lastResolveFailure = nil
         lastRefusalCode = nil
@@ -1048,9 +1143,6 @@ final class PlayerService: ObservableObject {
         if track.appleCatalogID != nil || track.appleLibraryID != nil {
             if await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt) { return }
             guard generation == resolveGeneration, isPlaying else { return }
-            if !usesOfflineQueue, allowsUnblock {
-                if await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt) { return }
-            }
             guard generation == resolveGeneration, isPlaying else { return }
             handleUnplayable(track)
             return
@@ -1101,10 +1193,6 @@ final class PlayerService: ObservableObject {
         }
 
         // Without a network, the cache is the last place to look.
-        if !usesOfflineQueue, SettingsManager.shared.appleProviderEnabled,
-           await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt) {
-            return
-        }
         guard generation == resolveGeneration, isPlaying else { return }
 
         if usesOfflineQueue {
@@ -1158,33 +1246,21 @@ final class PlayerService: ObservableObject {
             lastRefusalCode = code
         }
 
-        // The service refused, or offers only a trial: a copy already cached,
-        // of the service's own at another quality or of a third-party source,
-        // plays before third-party sources are asked again. Trials are never
-        // cached, so a cached copy of a trial song is the whole song.
+        // Before presenting Source Rescue, look for a full cached copy from
+        // the same provider. A different provider requires confirmation.
         if resolvedURL == nil || data?.freeTrialInfo != nil, cacheEnabled,
            await loadFallbackCache(for: track, generation: generation, allowsUnblock: allowsUnblock, resumeAt: resumeAt) {
             return
         }
         guard generation == resolveGeneration else { return }
 
-        // The service refused — try third-party sources (unblock-style).
-        if resolvedURL == nil || data?.freeTrialInfo != nil, allowsUnblock {
-            if await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt) { return }
-        }
-        guard generation == resolveGeneration else { return }
 
-        // The cache was already searched above, before third-party sources.
-        guard let url = resolvedURL else {
+        guard let url = resolvedURL, data?.freeTrialInfo == nil else {
             handleUnplayable(track)
             return
         }
 
         servedQuality = data?.level
-        if data?.freeTrialInfo != nil {
-            isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
-        }
         _ = await loadResolvedURL(track, url: url, durationMS: data?.time, generation: generation, resumeAt: resumeAt)
     }
 
@@ -1195,50 +1271,6 @@ final class PlayerService: ObservableObject {
               let host = components.host, !host.isEmpty else { return nil }
         components.scheme = "https"
         return components.url
-    }
-
-    private func resolveAndLoadUnblocked(
-        _ track: Track,
-        generation: Int,
-        resumeAt: TimeInterval = 0
-    ) async -> Bool {
-        let settings = SettingsManager.shared
-        var enabledSources: Set<AudioSourceID> = settings.enableUnblock ? settings.enabledAudioSourceIDs : []
-        // Apple catalog/library IDs are not NetEase IDs. Search providers by metadata instead.
-        if track.appleCatalogID != nil || track.appleLibraryID != nil { enabledSources.remove(.pyncmd) }
-
-        guard generation == resolveGeneration, isPlaying else { return false }
-
-        let resolution = await UnblockService.resolve(
-            track,
-            enabledSources: enabledSources,
-            excluding: attemptedUnblockSources
-        )
-        guard generation == resolveGeneration, isPlaying else { return false }
-        attemptedUnblockSources.formUnion(resolution.attemptedSources)
-        guard let unblocked = resolution.source else {
-            return await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt)
-        }
-
-        currentUnblockSourceID = unblocked.id
-        unblockSource = unblocked.displayName
-        servedQuality = nil
-        actualAudioFormat = "Not measured"
-        isTrial = false
-
-        let loadResult = await loadResolvedURL(
-            track,
-            url: unblocked.url,
-            durationMS: nil,
-            generation: generation,
-            resumeAt: resumeAt
-        )
-        guard case .loaded = loadResult else {
-            return await resolveAppleProvider(track, generation: generation, resumeAt: resumeAt)
-        }
-
-        ToastCenter.shared.show(String(localized: "已使用第三方音源：\(unblocked.displayName)"))
-        return true
     }
 
     private func stopAppleTransport() {
@@ -1340,6 +1372,7 @@ final class PlayerService: ObservableObject {
                     catalogPlayer.state.shuffleMode = MusicPlayer.ShuffleMode.off
                     usesCatalogPlayer = true
                     appleTransport = true
+                    guard await waitForLyrics(generation: generation) else { return false }
                     try await catalogPlayer.play()
                     guard generation == resolveGeneration else { return false }
                     guard isPlaying, !Task.isCancelled else {
@@ -1351,7 +1384,15 @@ final class PlayerService: ObservableObject {
                         duration = length
                         NowPlayingManager.shared.updateMetadata(for: track, duration: length)
                     }
-                    if let code = song.isrc, !code.isEmpty { NowPlayingManager.shared.setMusicHapticsRecording(code) }
+                    availableAudioFormats = (song.audioVariants ?? []).compactMap { variant in
+                        switch variant {
+                        case .lossless: "Lossless"
+                        case .highResolutionLossless: "Hi-Res Lossless"
+                        case .dolbyAtmos: "Dolby Atmos"
+                        default: nil
+                        }
+                    }
+                    recordHapticsISRC(song.isrc, generation: generation)
                 } catch {
                     guard generation == resolveGeneration else { return false }
                     stopAppleTransport()
@@ -1395,6 +1436,7 @@ final class PlayerService: ObservableObject {
                 engine.pause()
                 applePlayer.repeatMode = .none
                 if resumeAt > 0 { applePlaybackTime = resumeAt }
+                guard await waitForLyrics(generation: generation) else { return false }
                 applePlayer.play()
             }
             guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
@@ -1404,14 +1446,14 @@ final class PlayerService: ObservableObject {
                     let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
                     if let song = try? await request.response().items.first, generation == resolveGeneration, appleTransport,
                        let code = song.isrc, !code.isEmpty {
-                        NowPlayingManager.shared.setMusicHapticsRecording(code)
+                        recordHapticsISRC(code, generation: generation)
                     }
                 }
             }
             unblockSource = "Apple Music"
             isTrial = false
             servedQuality = nil
-            actualAudioFormat = "Managed by Apple Music"
+            actualAudioFormat = "Not reported"
             NowPlayingManager.shared.updateElapsed(resumeAt, rate: 0)
             AudioSpectrum.shared.markUntappable()
             appleMonitor?.cancel()
@@ -1420,12 +1462,11 @@ final class PlayerService: ObservableObject {
                 var startupTicks = 0
                 var lastPosition = max(0, resumeAt)
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    try? await Task.sleep(nanoseconds: 33_333_333)
                     guard !Task.isCancelled, let self, self.appleTransport, self.resolveGeneration == generation else { return }
                     let state = self.applePlaybackState
                     if state == .playing {
                         if !hasPlayed {
-                            self.consecutiveFailures = 0
                             NowPlayingManager.shared.updateElapsed(self.applePlaybackTime, rate: 1)
                         }
                         if !hasPlayed, !self.usesCatalogPlayer, let item = self.applePlayer.nowPlayingItem {
@@ -1444,10 +1485,9 @@ final class PlayerService: ObservableObject {
                         self.isPlaying = true
                         let seconds = self.applePlaybackTime
                         if seconds.isFinite, seconds >= 0, !self.isScrubbing {
-                            self.appleClockSampledAt = ProcessInfo.processInfo.systemUptime
                             ListeningStats.shared.sample(track, position: seconds, playing: true)
                             lastPosition = seconds
-                            self.progress = seconds
+                            if abs(self.progress - seconds) >= 0.2 { self.progress = seconds }
                             self.updateLyricsCursor(at: seconds)
                         }
                     } else if hasPlayed && (state == .stopped || state == .paused) {
@@ -1464,8 +1504,7 @@ final class PlayerService: ObservableObject {
                             self.appleFailure = "Apple Music stopped before the end of the recording."
                             self.appleMonitor = nil
                             self.stopAppleTransport()
-                            if !self.usesOfflineQueue,
-                               await self.resolveAndLoadUnblocked(track, generation: generation, resumeAt: lastPosition) { return }
+                            self.progress = lastPosition
                             guard self.resolveGeneration == generation, self.isPlaying else { return }
                             self.handleUnplayable(track)
                             return
@@ -1473,15 +1512,13 @@ final class PlayerService: ObservableObject {
                         if self.isPlaying { self.pause() }
                     } else if !hasPlayed && self.isPlaying {
                         startupTicks += 1
-                        if startupTicks >= 120 {
+                        if startupTicks >= 360 {
                             self.appleFailure = "Apple Music could not start playback. Check your subscription and this song’s availability."
                             let retryMediaPlayer = self.usesCatalogPlayer
                             self.appleMonitor = nil
                             self.stopAppleTransport()
                             if retryMediaPlayer,
                                await self.resolveAppleProvider(track, generation: generation, resumeAt: resumeAt, mediaPlayerRetry: true) { return }
-                            if !self.usesOfflineQueue,
-                               await self.resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt) { return }
                             guard self.resolveGeneration == generation, self.isPlaying else { return }
                             self.handleUnplayable(track)
                             return
@@ -1501,26 +1538,20 @@ final class PlayerService: ObservableObject {
     }
 
     private func handleUnplayable(_ track: Track) {
-        consecutiveFailures += 1
-        let sourceFailure = (track.appleCatalogID != nil || track.appleLibraryID != nil)
-            ? (appleFailure ?? lastResolveFailure) : (lastResolveFailure ?? appleFailure)
-        let reason = sourceFailure
-            ?? track.playability(privilege: nil,
-                                 isLoggedIn: AccountStore.shared.isLoggedIn,
-                                 vipType: AccountStore.shared.vipType).reason
-            ?? lastRefusalCode.map { String(localized: "网易云未给出播放地址（\($0)）") }
-        ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
-        guard isPlaying else {
-            engine.replaceCurrentItem(with: nil)
-            releaseCurrentPlaybackResources()
-            return
-        }
-        if consecutiveFailures < 5 {
-            advancingAfterFailure = true
-            advanceToNext(userInitiated: false)
-        } else {
-            isPlaying = false
-        }
+        guard isPlaying, currentTrack?.id == track.id else { return }
+        let live = livePlaybackTime
+        let position = max(progress, live.isFinite ? live : progress)
+        let reason = appleFailure ?? lastResolveFailure ?? lastRefusalCode.map { "Source response: \($0)" }
+        let isrc = recordingISRC
+        pause()
+        stopAppleTransport()
+        engine.replaceCurrentItem(with: nil)
+        releaseCurrentPlaybackResources()
+        progress = position
+        NowPlayingManager.shared.updateElapsed(position, rate: 0)
+        persistState()
+        sourceRescue = SourceRescue(track: track, position: position, reason: reason, isrc: isrc)
+        showNowPlaying = true
     }
 
     private func loadResolvedURL(
@@ -1650,10 +1681,6 @@ final class PlayerService: ObservableObject {
         let sourceID = currentUnblockSourceID
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             switch item.status {
-            case .readyToPlay:
-                Task { @MainActor in
-                    self?.itemBecameReady(generation: generation)
-                }
             case .failed:
                 let error = item.error
                 Task { @MainActor in
@@ -1689,6 +1716,30 @@ final class PlayerService: ObservableObject {
             }
         }
 
+        if let observer = failedToEndObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = stalledObserver { NotificationCenter.default.removeObserver(observer) }
+        failedToEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.resolveGeneration == generation, self.engine.currentItem === item else { return }
+                self.handleUnplayable(track)
+            }
+        }
+        stalledObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.resolveGeneration == generation, self.engine.currentItem === item else { return }
+                self.stallCheck?.cancel()
+                self.stallCheck = Task { [weak self, weak item] in
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    guard !Task.isCancelled, let self, let item, self.resolveGeneration == generation,
+                          self.engine.currentItem === item, self.engine.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+                    self.handleUnplayable(track)
+                }
+            }
+        }
         if let old = endObserver {
             NotificationCenter.default.removeObserver(old)
         }
@@ -1717,15 +1768,29 @@ final class PlayerService: ObservableObject {
         Task { [weak self, weak item] in
             guard let self, let item else { return }
             guard let tracks = try? await formatAsset.loadTracks(withMediaType: .audio), let track = tracks.first else { return }
-            let rate = try? await track.load(.estimatedDataRate)
             let descriptions = try? await track.load(.formatDescriptions)
             guard self.engine.currentItem === item else { return }
             var parts: [String] = []
             if let description = descriptions?.first, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee {
                 parts.append(String(format: "%.1f kHz", asbd.mSampleRate / 1000))
-                if asbd.mBitsPerChannel > 0 && asbd.mFormatID == kAudioFormatLinearPCM { parts.append("\(asbd.mBitsPerChannel)-bit PCM") }
+                switch asbd.mFormatID {
+                case kAudioFormatFLAC: parts.insert("FLAC", at: 0)
+                case kAudioFormatAppleLossless: parts.insert("ALAC", at: 0)
+                case kAudioFormatLinearPCM: parts.insert("PCM", at: 0)
+                default: break
+                }
+                if asbd.mBitsPerChannel > 0 {
+                    parts.append("\(asbd.mBitsPerChannel)-bit")
+                } else if asbd.mFormatID == kAudioFormatAppleLossless || asbd.mFormatID == kAudioFormatFLAC {
+                    switch asbd.mFormatFlags {
+                    case kAppleLosslessFormatFlag_16BitSourceData: parts.append("16-bit")
+                    case kAppleLosslessFormatFlag_20BitSourceData: parts.append("20-bit")
+                    case kAppleLosslessFormatFlag_24BitSourceData: parts.append("24-bit")
+                    case kAppleLosslessFormatFlag_32BitSourceData: parts.append("32-bit")
+                    default: break
+                    }
+                }
             }
-            if let rate, rate.isFinite, rate > 0 { parts.append("~\(Int(rate / 1000)) kbps") }
             if !parts.isEmpty { self.actualAudioFormat = parts.joined(separator: " · ") }
         }
         previousResourceLoader?.cancel()
@@ -1742,6 +1807,7 @@ final class PlayerService: ObservableObject {
             guard generation == resolveGeneration, engine.currentItem === item else { return .superseded }
         }
         if isPlaying {
+            guard await waitForLyrics(generation: generation), engine.currentItem === item else { return .superseded }
             playStudio()
             scrobbleStartIfNeeded()
         }
@@ -1763,6 +1829,7 @@ final class PlayerService: ObservableObject {
               currentUnblockSourceID == sourceID
         else { return }
 
+        progress = max(progress, livePlaybackTime)
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         currentUnblockSourceID = nil
@@ -1774,27 +1841,7 @@ final class PlayerService: ObservableObject {
         guard isPlaying else {
             return
         }
-        let resumeAt = progress
-
-        Task {
-            let loaded = await resolveAndLoadUnblocked(
-                track,
-                generation: generation,
-                resumeAt: resumeAt
-            )
-            guard isPlaying else { return }
-            guard loaded else {
-                guard generation == resolveGeneration else { return }
-                handleUnplayable(track)
-                return
-            }
-        }
-    }
-
-    /// The song is playing for real: the failure streak is over.
-    private func itemBecameReady(generation: Int) {
-        guard generation == resolveGeneration else { return }
-        consecutiveFailures = 0
+        handleUnplayable(track)
     }
 
     /// An upstream stream or a cached file failed. The song gets one reload,
@@ -1817,6 +1864,7 @@ final class PlayerService: ObservableObject {
               currentUnblockSourceID == nil
         else { return }
 
+        progress = max(progress, livePlaybackTime)
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         engine.replaceCurrentItem(with: nil)
@@ -1828,15 +1876,7 @@ final class PlayerService: ObservableObject {
                 handleConnectivityItemFailure(track: track, generation: generation)
                 return
             }
-            let resumeAt = progress
-            Task {
-                guard !usesOfflineQueue,
-                      await resolveAndLoadUnblocked(track, generation: generation, resumeAt: resumeAt) else {
-                    guard generation == resolveGeneration else { return }
-                    handleUnplayable(track)
-                    return
-                }
-            }
+            handleUnplayable(track)
             return
         }
         itemRetryGeneration = generation
@@ -1921,12 +1961,15 @@ final class PlayerService: ObservableObject {
         guard !usesOfflineQueue else { return }
         var response: LyricResponse?
         if let lyricID { response = try? await MusicAPI.lyric(id: lyricID) }
-        if response.map({ LyricsParser.parse($0).isEmpty && !LyricsParser.parse($0).isInstrumental }) ?? true {
+        if response.map({ response in
+            let parsed = LyricsParser.parse(response)
+            return parsed.isEmpty && !parsed.isInstrumental
+        }) ?? true {
             if let fallback = await alternateLyrics(for: track) { response = fallback }
         }
         guard generation == resolveGeneration, let response else { return }
         lyrics = LyricsParser.parse(response)
-        updateLyricsCursor(at: progress)
+        updateLyricsCursor(at: livePlaybackTime)
         if let scope, SettingsManager.shared.enableAudioCache || DownloadManager.shared.isDownloaded(trackID: track.id) {
             await OfflineMetadataStore.shared.keepPlaybackData(track: track, lyrics: response, scope: scope)
         }
@@ -2055,7 +2098,8 @@ final class PlayerService: ObservableObject {
                 return
             }
             guard recovery == resolveGeneration else { return }
-            unavailableOffline(track, generation: recovery, autoAdvance: currentWasAdvanced && position < 0.5)
+            progress = position
+            handleUnplayable(track)
         }
     }
 
@@ -2065,18 +2109,10 @@ final class PlayerService: ObservableObject {
         Task { try? await OfflineStore.shared.release(lease) }
     }
 
-    private func unavailableOffline(_ track: Track, generation: Int, autoAdvance: Bool? = nil) {
+    private func unavailableOffline(_ track: Track, generation: Int) {
         guard generation == resolveGeneration else { return }
-        if autoAdvance ?? currentWasAdvanced {
-            advanceOffline(initialSkipped: 1, excludingFailedCurrent: true)
-            return
-        }
-        engine.replaceCurrentItem(with: nil)
-        releaseCurrentPlaybackResources()
-        isPlaying = false
-        isBuffering = false
-        offlineIssue = .init(kind: .missingTrack, trackName: track.name)
-        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+        lastResolveFailure = "This track is not available offline."
+        handleUnplayable(track)
     }
 
     func playNextAvailableOffline() {
@@ -2109,7 +2145,6 @@ final class PlayerService: ObservableObject {
             }
             self.offlineScan = nil
             guard let selected else {
-                self.pendingAutoAdvance = false
                 self.offlineIssue = .init(kind: .emptyQueue, trackName: nil)
                 self.isBuffering = false
                 NowPlayingManager.shared.updateElapsed(self.progress, rate: 0)
@@ -2129,7 +2164,6 @@ final class PlayerService: ObservableObject {
             case .fm(let index): self.fmUpcoming.removeSubrange(0...index)
             }
             let skipped = initialSkipped + selected.skipped
-            self.pendingAutoAdvance = true
             self.startPlaying(selected.candidate.track, localLease: selected.lease)
             if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
         }

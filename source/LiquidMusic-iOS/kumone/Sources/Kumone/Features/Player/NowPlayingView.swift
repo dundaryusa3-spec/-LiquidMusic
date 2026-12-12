@@ -22,8 +22,12 @@ struct NowPlayingView: View {
     #endif
 
     #if os(iOS)
+    @Environment(\.displayScale) private var displayScale
+    @State private var artworkPoints: CGFloat = 378
     @State private var loadedArtwork = CachedImageState()
     @State private var loadedArtworkColors: ArtworkColors = .fallback
+    @State private var displayedArtworkURL: URL?
+    @State private var displayedArtworkOrigin: String?
     #endif
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
@@ -156,6 +160,13 @@ struct NowPlayingView: View {
         .task(id: currentArtworkURL) {
             await loadArtwork()
         }
+        .onPreferenceChange(GlassArtworkSizeKey.self) { points in
+            if points >= 80 { artworkPoints = points }
+        }
+        .sheet(item: Binding(get: { player.sourceRescue }, set: { _ in })) { rescue in
+            SourceRescueView(player: player, rescue: rescue)
+                .interactiveDismissDisabled()
+        }
         #endif
         #if os(iOS)
         .onAppear {
@@ -240,7 +251,11 @@ struct NowPlayingView: View {
         #if os(macOS)
         artworkStore.artwork
         #else
-        loadedArtwork.image(for: currentArtworkURL)
+        if let origin = displayedArtworkOrigin, origin == player.currentTrack?.album.picUrl {
+            loadedArtwork.image(for: displayedArtworkURL)
+        } else {
+            nil
+        }
         #endif
     }
 
@@ -290,43 +305,41 @@ struct NowPlayingView: View {
 
     #if os(iOS)
     private var artworkHalo: some View {
-        EmptyView()
+        GlassPulse(colors: colors, playing: player.isPlaying && !player.isBuffering)
     }
 
-    private func spectrumHalo(lyrics: Bool) -> some View {
-        BassReflection(tint: colors.primary, secondaryTint: colors.secondary,
-                       playing: player.isPlaying, circularSpectrum: true, lyricsSpectrum: lyrics, fileURL: player.appleMeterURL, bpm: player.appleTempo,
-                       position: { player.livePlaybackTime })
-            .id(player.currentTrack?.id)
-            .allowsHitTesting(false)
+    private var artworkPixels: Int {
+        let requested = Int((artworkPoints * displayScale).rounded(.up))
+        return [384, 640, 768, 1024, 1280, 1536].first { $0 >= requested } ?? 1536
     }
 
     private var currentArtworkURL: URL? {
-        player.currentTrack?.album.picUrl?.resizedImageURL(1536)
+        player.currentTrack?.album.picUrl?.resizedImageURL(artworkPixels)
     }
 
     private func loadArtwork() async {
-        loadedArtworkColors = .fallback
         guard let urlString = player.currentTrack?.album.picUrl,
               let url = currentArtworkURL else {
             loadedArtwork = CachedImageState()
             return
         }
-        loadedArtwork = CachedImageState(url: url)
-        let image = await ImageCache.shared.image(for: url) { preview in
-            applyArtwork(preview, for: url, cacheKey: urlString)
-        }
-        if let image {
+        let minimum = Int((artworkPoints * displayScale * 0.9).rounded(.up))
+        let image = await ImageCache.shared.image(for: url)
+        if let image, let pixels = image.cgImage, min(pixels.width, pixels.height) >= minimum {
             applyArtwork(image, for: url, cacheKey: urlString)
         } else if !Task.isCancelled, let original = URL(string: urlString), original != url,
-                  let originalImage = await ImageCache.shared.image(for: original) {
-            applyArtwork(originalImage, for: url, cacheKey: urlString)
+                  let image = await ImageCache.shared.image(for: original),
+                  let pixels = image.cgImage, min(pixels.width, pixels.height) >= minimum {
+            applyArtwork(image, for: url, cacheKey: urlString)
         }
     }
 
     private func applyArtwork(_ image: PlatformImage, for url: URL, cacheKey: String) {
         guard !Task.isCancelled, currentArtworkURL == url else { return }
+        loadedArtwork = CachedImageState(url: url)
         loadedArtwork.finish(image, for: url)
+        displayedArtworkURL = url
+        displayedArtworkOrigin = cacheKey
         loadedArtworkColors = ArtworkPalette.extract(from: image, cacheKey: cacheKey)
     }
     #endif
@@ -881,6 +894,7 @@ struct NowPlayingView: View {
             Spacer(minLength: 8)
             Color.clear
                 .frame(width: artworkDimension, height: artworkDimension)
+                .preference(key: GlassArtworkSizeKey.self, value: artworkDimension)
                 .anchorPreference(
                     key: ImmersiveArtworkFramePreferenceKey.self,
                     value: .bounds
@@ -924,6 +938,7 @@ struct NowPlayingView: View {
             )
         )
         .modifier(KumoneArtworkTilt(enabled: isExpanded))
+        .background { if isExpanded { artworkHalo } }
         .shadow(
             color: .black.opacity(isExpanded ? 0.45 : 0.22),
             radius: isExpanded ? 36 : 10,
@@ -1149,6 +1164,7 @@ struct NowPlayingView: View {
         .modifier(KumoneArtworkTilt(enabled: size > 80))
         .scaleEffect(size > 80 ? 0.7 : 1)
         .background { if size > 80 { artworkHalo } }
+        .preference(key: GlassArtworkSizeKey.self, value: size > 80 ? size * 0.7 : 0)
         #endif
         .animation(.easeIn(duration: 0.25), value: artworkImage != nil)
         .scaleEffect(player.isPlaying ? 1 : 0.95)

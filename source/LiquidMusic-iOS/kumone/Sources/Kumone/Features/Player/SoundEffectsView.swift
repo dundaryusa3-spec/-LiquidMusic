@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SoundEffectsButton: View {
     @EnvironmentObject private var settings: SettingsManager
+    @ObservedObject private var spectrum = AudioSpectrum.shared
 
     let action: () -> Void
     var diameter: CGFloat = 44
@@ -22,11 +23,12 @@ struct SoundEffectsButton: View {
                 }
             }
             .pickerStyle(.inline)
+            .disabled(spectrum.tapState != .tapped)
 
             Divider()
 
             Button(action: action) {
-                Label("Equalizer…", systemImage: "slider.vertical.3")
+                Label("Audio Information", systemImage: "slider.vertical.3")
             }
         } label: {
             Image(systemName: "waveform")
@@ -110,7 +112,7 @@ private struct SoundEffectsContent: View {
     @AppStorage("sosy.reverb") private var reverb = 0.0
     @AppStorage("sosy.spatialAudio") private var spatialAudio = true
     @AppStorage("sosy.normalize") private var normalize = false
-    @AppStorage("sosy.lyricsLead") private var lyricsLead = 0.4
+    @AppStorage("sosy.lyricsLead") private var lyricsLead = 0.0
     @AppStorage("kumone.crossfadeEnabled") private var crossfade = true
     @AppStorage("kumone.crossfadeSeconds") private var crossfadeSeconds = 6
 
@@ -162,6 +164,7 @@ private struct SoundEffectsContent: View {
 
             Section {
                 Toggle("Adaptive Bass", isOn: $settings.smartBassEnabled)
+                    .disabled(spectrum.tapState != .tapped)
                 Toggle("3D Album Art", isOn: $artworkTilt)
             }
             Section("Studio Audio") {
@@ -189,15 +192,22 @@ private struct SoundEffectsContent: View {
                 .disabled(studioPlayer.unblockSource == "Apple Music")
                 Toggle("Smart Crossfade", isOn: $crossfade)
                 Stepper("Crossfade · \(crossfadeSeconds)s", value: $crossfadeSeconds, in: 1...12)
-                LabeledContent("Source Quality", value: studioPlayer.servedQuality ?? "Not reported")
-                LabeledContent("Audio Format", value: studioPlayer.actualAudioFormat)
                 Text("The output device and iOS determine spatialization. Loudness normalization estimates a −14 LUFS target for compatible stereo audio.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Audio Information") {
+                LabeledContent("Available on this track", value: studioPlayer.availableAudioFormats.isEmpty
+                    ? "Not reported" : studioPlayer.availableAudioFormats.joined(separator: ", "))
+                LabeledContent("Current playback", value: "Not reported")
+                LabeledContent("Source file", value: studioPlayer.actualAudioFormat)
+                if studioPlayer.supportsTrackHaptics {
+                    Label("Music Haptics active", systemImage: "waveform")
+                }
             }
             Section("Lyrics Pro") {
                 VStack(alignment: .leading) {
                     Text("Timing lead · \(lyricsLead, specifier: "%.2f")s")
                     Slider(value: $lyricsLead, in: -2...2, step: 0.05)
-                    Button("Reset timing") { lyricsLead = 0.4 }
+                    Button("Reset timing") { lyricsLead = 0 }
                 }
                 if let lines = studioPlayer.lyrics?.lines, let index = studioPlayer.lyricsCursor.activeIndex, lines.indices.contains(index) {
                     ShareLink(item: lines[index].text) { Label("Share current lyric", systemImage: "square.and.arrow.up") }
@@ -206,7 +216,7 @@ private struct SoundEffectsContent: View {
             }
             Section("Presets") {
                 ForEach(standardPresets) { preset in
-                    presetRow(preset)
+                    presetRow(preset).disabled(spectrum.tapState != .tapped)
                 }
             }
         }
@@ -224,10 +234,11 @@ private struct SoundEffectsContent: View {
                 VStack(spacing: 12) {
                     availabilityNotice
                     SoundEffectsEqualizerEditor(
-                    isEnabled: settings.isCustomEqualizerEnabled,
+                    isEnabled: spectrum.tapState == .tapped && settings.isCustomEqualizerEnabled,
                     availableHeight: max(geometry.size.height - 22, 520)
                     )
                 }
+                .disabled(spectrum.tapState != .tapped)
                 .padding(.horizontal, 20)
                 .padding(.top, 22)
             }

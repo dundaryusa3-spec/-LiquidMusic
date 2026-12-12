@@ -99,6 +99,7 @@ struct SettingsView: View {
     @AppStorage("kumone.crossfadeSeconds") private var crossfadeSeconds = 6
     @AppStorage("kumone.bassLight") private var bassLight = true
     @AppStorage("kumone.bassHaptics") private var bassHaptics = true
+    @AppStorage("sosy.glassPulse") private var glassPulse = GlassPulseMode.subtle
     #endif
 
     private var settingsForm: some View {
@@ -118,6 +119,11 @@ struct SettingsView: View {
                     Stepper("Crossfade: \(crossfadeSeconds) s", value: $crossfadeSeconds, in: 1...12)
                     Text("Overlaps cached songs. Apple Music and uncached tracks use normal transitions.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Glass Pulse", selection: $glassPulse) {
+                    ForEach(GlassPulseMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
                 Toggle("Beat-reactive background light", isOn: $bassLight)
                 Toggle("Bass haptics", isOn: $bassHaptics)
