@@ -283,7 +283,7 @@ internal object IosDownloads {
                 clear(id)
                 throw e
             } catch (e: Throwable) {
-                TrackLog.w("Laya", "download of $id failed: ${e.message}", about = id)
+                TrackLog.w("Sosy", "download of $id failed: ${e.message}", about = id)
                 fail(id, e.message?.takeIf { it.length < 80 } ?: getString(Res.string.download_failed_generic))
             } finally {
                 jobs.remove(id)
@@ -370,7 +370,7 @@ internal object IosDownloads {
                 track.isExplicit, track.isVideo, route.badge, NSDate().timeIntervalSince1970,
             )),
         )
-        TrackLog.d("Laya", "downloaded $id as $savedId, ${target.name} (${route.badge ?: route.ext})", about = id)
+        TrackLog.d("Sosy", "downloaded $id as $savedId, ${target.name} (${route.badge ?: route.ext})", about = id)
     }
 
     private suspend fun saveArtwork(url: String, to: Path): Path? = runCatching {
@@ -417,7 +417,7 @@ internal object IosDownloads {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                TrackLog.w("Laya", "source lookup failed for ${song.videoId}: ${e.message}", about = song.videoId)
+                TrackLog.w("Sosy", "source lookup failed for ${song.videoId}: ${e.message}", about = song.videoId)
                 null
             }
         } ?: return null
@@ -543,7 +543,7 @@ internal object IosDownloads {
                 throw e
             } catch (e: Exception) {
                 if (written == 0L || ++attempt > RESUMES) throw e
-                TrackLog.w("Laya", "download dropped at ${written}B (${e.message}); resuming")
+                TrackLog.w("Sosy", "download dropped at ${written}B (${e.message}); resuming")
             }
         }
     }

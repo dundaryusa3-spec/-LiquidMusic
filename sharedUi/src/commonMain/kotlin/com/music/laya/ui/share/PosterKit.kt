@@ -297,11 +297,11 @@ internal fun DrawScope.backdrop(lead: ImageBitmap?, hue: Float, width: Float, he
     )
 }
 
-/** The device-wide mark most cards carry: [pen]'s "Laya" with the logo to its left. */
+/** The device-wide mark most cards carry: [pen]'s "Sosy" with the logo to its left. */
 internal fun DrawScope.brandMark(pen: Pen, painter: Painter?, right: Float, baseline: Float) {
     val brand = pen.heading(46f, argb(0xE6FFFFFF)).toRight()
-    text(pen, "Laya", right, baseline, brand)
-    logo(painter, right - pen.width("Laya", brand) - 20f, baseline)
+    text(pen, "Sosy", right, baseline, brand)
+    logo(painter, right - pen.width("Sosy", brand) - 20f, baseline)
 }
 
 /** A [Pen] measuring at one pixel per sp: the cards are laid out in 1080-wide pixels, not screen density. */

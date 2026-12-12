@@ -70,7 +70,7 @@ object IosLosslessBackground {
             var ok = true
             due.forEach { provider ->
                 val outcome = LosslessReminders.renew(provider)
-                TrackLog.d("Laya", "background renewal of ${provider.label}: ${outcome::class.simpleName}")
+                TrackLog.d("Sosy", "background renewal of ${provider.label}: ${outcome::class.simpleName}")
                 if (outcome is LosslessReminders.Outcome.Failed) ok = false
             }
             if (isActive) task.setTaskCompletedWithSuccess(ok)

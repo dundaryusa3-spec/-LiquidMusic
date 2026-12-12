@@ -86,7 +86,7 @@ enum LayaWidgetCommands {
 /// app's process, where the player is, rather than in the extension.
 @available(iOS 17.0, *)
 struct LayaWidgetIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "Laya playback"
+    static var title: LocalizedStringResource = "Sosy playback"
     static var isDiscoverable = false
 
     /// iOS 26 deprecated ForegroundContinuableIntent and ignores its throw from a widget button, leaving the

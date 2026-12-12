@@ -35,6 +35,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.Role
+import com.music.laya.data.settings.SosyPalette
+import com.music.laya.ui.theme.sosyColorScheme
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Notes
@@ -191,6 +198,7 @@ fun SettingsScreen(
     onSpotifyCanvasAuth: (() -> Unit)? = null,
     onAppLanguage: (() -> Unit)? = null,
     onEditSignatureApi: (() -> Unit)? = null,
+    showSosyPalettes: Boolean = false,
 ) {
     val host = SettingsExtras.host
     val engineOptions = host.hasEngineOptions
@@ -920,6 +928,9 @@ fun SettingsScreen(
                     onSelect = { AppSettings.setThemeMode(ThemeMode.entries[it]) },
                     modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                 )
+            }
+            if (showSosyPalettes) {
+                row("Color theme", "palette", "accent") { SosyPaletteSetting() }
             }
             val colorBackgroundTitle = stringResource(Res.string.color_background)
             row(colorBackgroundTitle, "ambient", "background", "artwork", "colour", "color") {
@@ -3257,5 +3268,49 @@ object SettingsPages {
         if (open.value == null) return false
         open.value = null
         return true
+    }
+}
+
+
+@Composable
+private fun SosyPaletteSetting() {
+    val palette by AppSettings.sosyPalette.collectAsStateWithLifecycle()
+    var showPicker by rememberSaveable { mutableStateOf(false) }
+    SettingsRow(
+        icon = Icons.Rounded.Gradient,
+        title = "Color theme",
+        subtitle = palette.label,
+        onClick = { showPicker = true },
+    )
+    if (showPicker) {
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("Color theme") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()).selectableGroup(),
+                ) {
+                    SosyPalette.entries.forEach { option ->
+                        val light = remember(option) { sosyColorScheme(option, dark = false) }
+                        val dark = remember(option) { sosyColorScheme(option, dark = true) }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).selectable(
+                                selected = option == palette,
+                                role = Role.RadioButton,
+                                onClick = { AppSettings.setSosyPalette(option) },
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            RadioButton(selected = option == palette, onClick = null)
+                            Text(option.label, Modifier.weight(1f))
+                            Box(Modifier.size(16.dp).background(light.primary, CircleShape))
+                            Box(Modifier.size(16.dp).background(dark.primary, CircleShape))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPicker = false }) { Text("Done") } },
+        )
     }
 }

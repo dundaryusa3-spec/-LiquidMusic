@@ -2,6 +2,12 @@ name: Sosy iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: IPA build profile
+        type: choice
+        options: [fast, optimized]
+        default: fast
   push:
     branches: ['codex/sosy-laya']
     paths:
@@ -17,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sosy-ios-${{ github.ref }}
+  group: sosy-ios-${{ github.ref }}-${{ inputs.profile || 'fast' }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +31,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 150
     env:
+      SOSY_BUILD_PROFILE: ${{ inputs.profile || 'fast' }}
       ANDROID_HOME: /nonexistent
       ANDROID_SDK_ROOT: /nonexistent
     steps:
@@ -41,7 +48,7 @@ jobs:
       - name: Generate Xcode project
         run: |
           xcodebuild -version
-          brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
           cd iosApp && xcodegen generate
       - name: Build and check IPA
         run: |
@@ -52,7 +59,7 @@ jobs:
             build/ipa/Payload/Sosy.app/Info.plist | grep -Fx Sosy
       - uses: actions/upload-artifact@v4
         with:
-          name: Sosy-iOS
+          name: Sosy-iOS-${{ env.SOSY_BUILD_PROFILE }}
           path: build/Sosy-1.9.8-ios.ipa
           if-no-files-found: error
           compression-level: 0

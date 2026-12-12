@@ -100,7 +100,6 @@ fun OnboardingScreen(
     onSignIn: (() -> Unit)?,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
-    useAppleSignIn: Boolean = false,
 ) {
     var page by rememberSaveable { mutableIntStateOf(PAGE_NAME) }
     var name by rememberSaveable { mutableStateOf(initialName) }
@@ -180,7 +179,6 @@ fun OnboardingScreen(
                         onBack = { page = PAGE_NAME },
                         onSignIn = onSignIn ?: {},
                         onSkip = onFinish,
-                        useAppleSignIn = useAppleSignIn,
                     )
                 }
             }
@@ -261,7 +259,6 @@ private fun ColumnScope.ConnectPage(
     onBack: () -> Unit,
     onSignIn: () -> Unit,
     onSkip: () -> Unit,
-    useAppleSignIn: Boolean,
 ) {
     Spacer(Modifier.height(16.dp))
     BackButton(onBack)
@@ -269,8 +266,7 @@ private fun ColumnScope.ConnectPage(
     Title(stringResource(Res.string.onboarding_connect_title))
     Spacer(Modifier.height(14.dp))
     Text(
-        text = if (useAppleSignIn) "Connect your Apple Account to your Sosy profile."
-            else stringResource(Res.string.onboarding_connect_body),
+        text = stringResource(Res.string.onboarding_connect_body),
         style = MaterialTheme.typography.bodyLarge,
         fontSize = 17.sp,
         lineHeight = 23.sp,
@@ -280,11 +276,11 @@ private fun ColumnScope.ConnectPage(
     Spacer(Modifier.weight(1f))
 
     PillButton(
-        label = if (useAppleSignIn) "Sign in with Apple" else stringResource(Res.string.onboarding_sign_in_google),
+        label = stringResource(Res.string.onboarding_sign_in_google),
         onClick = onSignIn,
         primary = true,
         leading = {
-            if (!useAppleSignIn) Image(
+            Image(
                 painter = painterResource(Res.drawable.ic_google_g),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),

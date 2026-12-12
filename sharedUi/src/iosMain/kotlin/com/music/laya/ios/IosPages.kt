@@ -516,7 +516,10 @@ internal fun presentShare(items: List<Any>) {
 /** Who is signed in, with the way out, and the Spotify connection. ponytail: no channel switcher (single account). */
 @Composable
 internal fun IosAccountPage(
+    signedIn: Boolean,
+    account: Account?,
     onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
     onSpotify: () -> Unit,
     onSpotifyDisconnect: () -> Unit,
     contentPadding: PaddingValues,
@@ -533,13 +536,12 @@ internal fun IosAccountPage(
         onClick = { onChange(!checked) },
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(contentPadding)) {
-        val appleSignedIn by SosyAppleAccount.signedIn.collectAsState()
-        SettingsGroup(topSpacing = 0.dp) {
-            SettingsRow(
-                title = if (appleSignedIn) "Apple Account" else "Sign in with Apple",
-                subtitle = if (appleSignedIn) "Manage your Sosy profile" else "Sosy profile",
-                onClick = onSignIn,
-            )
+        if (!signedIn) {
+            SettingsGroup(topSpacing = 0.dp) {
+                AccountCard(signedIn = false, account = account, onSignIn = onSignIn, grouped = true)
+            }
+        } else {
+            IosAccountsGroup(onAddAccount = onSignIn, onRemoveActive = onSignOut)
         }
         SettingsGroup(header = stringResource(Res.string.spotify), footer = stringResource(Res.string.spotify_connect_subtitle)) {
             SettingsRow(

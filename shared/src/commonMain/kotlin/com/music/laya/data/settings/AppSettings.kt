@@ -86,6 +86,11 @@ enum class DownloadQuality(
     ),
 }
 
+enum class SosyPalette(val label: String) {
+    CLASSIC("Classic"), OCEAN("Ocean"), FOREST("Forest"), PLUM("Plum"), SAND("Sand"),
+    ROSE("Rose"), SLATE("Slate"), INDIGO("Indigo")
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("System"), LIGHT("Light"), DARK("Dark")
 }
@@ -404,6 +409,7 @@ object AppSettings {
     val reverb = MutableStateFlow(ReverbSettings.DEFAULT)
 
     val playbackSpeed = MutableStateFlow(1.0f)
+    val sosyPalette = MutableStateFlow(SosyPalette.CLASSIC)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
 
     /** Keep playing similar music once the queue runs out. */
@@ -1028,6 +1034,8 @@ object AppSettings {
         reverbEnabled.value = prefs.getBoolean(KEY_REVERB_ENABLED, false)
         reverb.value = ReverbSettings.decode(prefs.getString(KEY_REVERB, null))
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
+        val savedPalette = prefs.getString(KEY_SOSY_PALETTE, null)
+        sosyPalette.value = SosyPalette.entries.firstOrNull { it.name == savedPalette } ?: SosyPalette.CLASSIC
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
@@ -1432,6 +1440,11 @@ object AppSettings {
     fun setLockScreenProgress(value: Boolean) {
         lockScreenProgress.value = value
         prefs.edit().putBoolean(KEY_LOCK_SCREEN_PROGRESS, value).apply()
+    }
+
+    fun setSosyPalette(value: SosyPalette) {
+        sosyPalette.value = value
+        prefs.edit().putString(KEY_SOSY_PALETTE, value.name).apply()
     }
 
     fun setThemeMode(value: ThemeMode) {
@@ -2341,6 +2354,7 @@ object AppSettings {
     private const val KEY_REVERB_ENABLED = "reverb_enabled"
     private const val KEY_REVERB = "reverb"
     private const val KEY_SPEED = "playback_speed"
+    private const val KEY_SOSY_PALETTE = "sosy_palette"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_AUTOPLAY = "autoplay"
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"

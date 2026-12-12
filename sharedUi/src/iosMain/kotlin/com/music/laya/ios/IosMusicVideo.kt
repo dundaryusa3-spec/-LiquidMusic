@@ -654,7 +654,7 @@ internal object IosMusicVideo {
     private val http by lazy { ktorClient { } }
     private const val MANIFEST_TTL_MS = 60 * 60 * 1000L
     private const val KEY_QUALITY = "music_video_quality"
-    private const val TAG = "Laya"
+    private const val TAG = "Sosy"
 }
 
 /** Frames held open at once: the newest on screen and the few a draw may still be reading. */

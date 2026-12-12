@@ -292,6 +292,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
     val onboardingComplete by AppSettings.onboardingComplete.collectAsState()
     val swipeNext by AppSettings.swipeToPlayNext.collectAsState()
     val themeMode by AppSettings.themeMode.collectAsState()
+    val palette by AppSettings.sosyPalette.collectAsState()
     val systemFont by AppSettings.systemFont.collectAsState()
     val syncedLyrics by AppSettings.syncedLyrics.collectAsState()
     val lyricsSourceSet by AppSettings.lyricsSources.collectAsState()
@@ -311,13 +312,6 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
     val signedIn by IosAuth.signedIn.collectAsState()
     val account by IosAuth.account.collectAsState()
     var showLogin by remember { mutableStateOf(false) }
-    val appleSignedIn by SosyAppleAccount.signedIn.collectAsState()
-    LaunchedEffect(showLogin) {
-        if (showLogin) {
-            showLogin = false
-            SosyAppleAccount.native?.open()
-        }
-    }
     // The source being verified, and its row: closed without a session, the switch goes back off.
     var verifying by remember { mutableStateOf<Pair<com.music.laya.data.sources.lossless.LosslessProvider, String>?>(null) }
     val spotifyConnected = AppSettings.spotifySpdcToken.collectAsState().value.isNotBlank()
@@ -1169,7 +1163,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
     var barHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
 
-    LayaTheme(darkTheme = darkTheme, systemFont = systemFont) {
+    LayaTheme(darkTheme = darkTheme, systemFont = systemFont, palette = palette) {
         // The glass samples this layer; opaque like Android's, so it has something to blur.
         val windowBackground = MaterialTheme.colorScheme.background
         // Melo's colour background behind every page (drawn in its own layer below), inside the layer
@@ -1308,6 +1302,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                         onAccountScrobbling = { stack = stack + IosPage.Account },
                                         onSpotifyCanvasAuth = { stack = stack + IosPage.Account },
                                         onEditSignatureApi = { editingSignatureApi = true },
+                                        showSosyPalettes = true,
                                     )
                                     IosPage.Spotify -> SpotifyLibraryScreen(
                                         onOpenPlaylist = { openDetail(SPOTIFY_PAGE_PREFIX + it.id, it.name, it.owner ?: "Spotify", it.imageUrl, BrowseType.PLAYLIST) },
@@ -1334,7 +1329,10 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                         contentPadding = PaddingValues(top = 56.dp, bottom = barHeight),
                                     )
                                     IosPage.Account -> IosAccountPage(
+                                        signedIn = signedIn,
+                                        account = account,
                                         onSignIn = { showLogin = true },
+                                        onSignOut = { scope.launch { IosAuth.activeAccountId.value?.let { IosAuth.remove(it) } } },
                                         onSpotify = { if (spotifyConnected) stack = stack + IosPage.Spotify else showSpotifyLogin = true },
                                         onSpotifyDisconnect = { scope.launch { IosSpotify.signOut() } },
                                         contentPadding = PaddingValues(top = 56.dp, bottom = barHeight),
@@ -1392,7 +1390,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                 contentPadding = noPadding,
                                 title = stringResource(Res.string.listen_now),
                                 signedIn = signedIn,
-                                onSignIn = null,
+                                onSignIn = { showLogin = true },
                                 continueListening = if (player.hasRestoredTrack && song != null) ({
                                     androidx.compose.material3.TextButton(onClick = { player.setPlaying(true) }) {
                                         androidx.compose.material3.Text("Continue Listening · ${song.title}")
@@ -1752,12 +1750,11 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                         exit = slideOutVertically { it },
                     ) {
                         OnboardingScreen(
-                            signedIn = appleSignedIn,
+                            signedIn = signedIn,
                             initialName = "",
                             onNameChosen = {}, // Phase 6: Listen Together nickname
                             onSignIn = { showLogin = true },
                             onFinish = AppSettings::setOnboardingComplete,
-                            useAppleSignIn = true,
                         )
                     }
 
@@ -2084,6 +2081,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                             }
                         }
                     }
+                    if (showLogin) IosLoginScreen(onClose = { showLogin = false })
                     player.rescue?.let { rescue -> SosyRescueDialog(player, rescue) }
                     verifying?.let { (provider, configId) ->
                         IosLosslessVerifyScreen(provider, onClose = {

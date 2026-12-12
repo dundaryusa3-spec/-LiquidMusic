@@ -564,15 +564,15 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
      */
     fun startRadio(song: Song) {
         val about = song.videoId
-        if (locked()) return TrackLog.w("Laya", "radio: refused, party controls are locked", about = about)
-        TrackLog.d("Laya", "radio: starting on '${song.title}' (queue ${queue.size}, index $index)", about = about)
+        if (locked()) return TrackLog.w("Sosy", "radio: refused, party controls are locked", about = about)
+        TrackLog.d("Sosy", "radio: starting on '${song.title}' (queue ${queue.size}, index $index)", about = about)
         scope.launch {
             val seed = youtubeSeedFor(song) ?: song.videoId
             val fetched = YtMusicRepository.radio(seed)
-            fetched.exceptionOrNull()?.let { TrackLog.w("Laya", "radio: fetch for $seed failed: ${it.message}", about = about) }
+            fetched.exceptionOrNull()?.let { TrackLog.w("Sosy", "radio: fetch for $seed failed: ${it.message}", about = about) }
             val related = fetched.getOrNull()
                 .orEmpty().filterNot { it.videoId == song.videoId }.take(INITIAL_RADIO_TRACKS)
-            TrackLog.d("Laya", "radio: seed $seed gave ${fetched.getOrNull()?.size ?: 0} tracks, ${related.size} kept", about = about)
+            TrackLog.d("Sosy", "radio: seed $seed gave ${fetched.getOrNull()?.size ?: 0} tracks, ${related.size} kept", about = about)
             if (related.isEmpty()) return@launch IosPlayerHost.showMessage(Res.string.couldnt_load_tracks)
             val current = queue.getOrNull(index)
             if (current?.videoId == song.videoId) intent {
@@ -581,7 +581,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
                 queueChanged()
             } else play(listOf(song.copy(radioName = song.title)) + related, 0)
             TrackLog.d(
-                "Laya",
+                "Sosy",
                 "radio: ${if (current?.videoId == song.videoId) "replaced the queue around" else "started"} the track; queue now ${queue.size}, index $index",
                 about = about,
             )
@@ -842,7 +842,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
             val askedAt = com.music.laya.platform.currentTimeMillis()
             val stream = withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS * 6) { SourceResolver.resolve(configId, trackId, target, mix, late) }
             TrackLog.d(
-                "Laya",
+                "Sosy",
                 "iOS resolve of '${song.title}' (${SourceRegistry.config(configId)?.displayName ?: configId}) took " +
                     "${com.music.laya.platform.currentTimeMillis() - askedAt}ms → ${stream?.format?.summary ?: "nothing"}",
                 about = song.videoId,
@@ -899,7 +899,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         if (!next) playingFromSource = o.sourceName != "YouTube" && o.sourceName != "Downloaded"
         // Host only: addon URLs carry the owner's token in the path or query.
         TrackLog.d(
-            "Laya",
+            "Sosy",
             "iOS player ${if (next) "queued" else "opened"} via ${o.sourceName} (${runCatching { Url(o.url).host }.getOrDefault("?")}) " +
                 "mime=${o.mime} declared=${o.format?.summary ?: "nothing"} ua=${if (o.headers.containsKey("User-Agent")) "custom" else "default"}",
             about = song.videoId,
@@ -1072,7 +1072,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                TrackLog.w("Laya", "iOS version switch failed for ${s.title}: ${e.message}", about = s.videoId)
+                TrackLog.w("Sosy", "iOS version switch failed for ${s.title}: ${e.message}", about = s.videoId)
                 false
             } finally {
                 versionSwitching = false
@@ -1488,13 +1488,13 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         recoverAt = now
         val at = pendingMs ?: position.positionMs
         // A break in the last seconds is the end of the track (the engine says so too): retrying there replays the tail.
-        if (durationMs > 0 && at >= durationMs - 3_000) { TrackLog.d("Laya", "broke at the end ($reason); moving on", about = failed.videoId); return onEnded() }
+        if (durationMs > 0 && at >= durationMs - 3_000) { TrackLog.d("Sosy", "broke at the end ($reason); moving on", about = failed.videoId); return onEnded() }
         if (++recoverCount > MAX_RECOVERIES) {
-            TrackLog.w("Laya", "gave up after $MAX_RECOVERIES retries: $reason", about = failed.videoId)
+            TrackLog.w("Sosy", "gave up after $MAX_RECOVERIES retries: $reason", about = failed.videoId)
             showRescue(failed, if (httpStatus > 0) "The source stopped playback (HTTP $httpStatus)." else "Playback stopped before the recording ended.")
             return
         }
-        TrackLog.w("Laya", "playback broke ($reason); retry $recoverCount at ${at} ms", about = failed.videoId)
+        TrackLog.w("Sosy", "playback broke ($reason); retry $recoverCount at ${at} ms", about = failed.videoId)
         isLoading = true
         scope.launch {
             delay(recoverCount * 1000L)

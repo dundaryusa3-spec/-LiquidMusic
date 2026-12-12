@@ -160,8 +160,8 @@ internal fun IosNewPlaylistSheet(
                 val coverOk = made != null && (source == null || square == null || run {
                     val jpeg = spotifyCoverJpeg(source, square)
                     val sent = jpeg?.let { runCatching { SpotifyAccount.setCover(made.id, it) } }
-                    sent?.exceptionOrNull()?.let { println("Laya: Spotify cover refused: ${it.message}") }
-                    if (jpeg == null) println("Laya: Spotify cover could not be encoded")
+                    sent?.exceptionOrNull()?.let { println("Sosy: Spotify cover refused: ${it.message}") }
+                    if (jpeg == null) println("Sosy: Spotify cover could not be encoded")
                     sent?.isSuccess == true
                 })
                 made?.let { onCreated(SPOTIFY_PAGE_PREFIX + it.id, it.name) }

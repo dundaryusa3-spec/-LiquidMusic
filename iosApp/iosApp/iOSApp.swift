@@ -11,7 +11,6 @@ struct iOSApp: App {
     static let castNative = CastNativeImpl()
 
     init() {
-        SosyAppleAccount.shared.native = SosyAppleAccountBridge()
         IosKaraoke.shared.native = KaraokeNativeImpl()
         IosAutomix.shared.native = AutomixNativeImpl()
         IosLyricsVideo.shared.native = LyricsVideoNativeImpl()
