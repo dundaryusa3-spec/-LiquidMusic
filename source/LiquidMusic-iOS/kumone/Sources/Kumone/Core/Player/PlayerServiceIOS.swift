@@ -3,8 +3,6 @@ import Combine
 import AVFoundation
 import AudioToolbox
 import MediaPlayer
-import MediaAccessibility
-import MusicKit
 import Foundation
 import OSLog
 
@@ -176,10 +174,7 @@ final class PlayerService: ObservableObject {
     private let engine = AVPlayer()
     @Published private(set) var studioRate: Float = 1
     @Published private(set) var actualAudioFormat = "Not reported"
-    @Published private(set) var availableAudioFormats: [String] = []
     @Published private(set) var sourceRescue: SourceRescue?
-    @Published private(set) var supportsTrackHaptics = false
-    private var recordingISRC: String?
     private var failedToEndObserver: NSObjectProtocol?
     private var stalledObserver: NSObjectProtocol?
     private var stallCheck: Task<Void, Never>?
@@ -191,10 +186,10 @@ final class PlayerService: ObservableObject {
         let track: Track
         let position: TimeInterval
         let reason: String?
-        let isrc: String?
         let appleCatalogID: String?
         let appleAccessFailure: Bool
         let sourceNetworkRefusal: Bool
+        let sourceRequiresAccount: Bool
 
         var appleMusicURL: URL? {
             guard let appleCatalogID, UInt64(appleCatalogID) != nil else { return nil }
@@ -230,19 +225,25 @@ final class PlayerService: ObservableObject {
         let track = rescue.track
         let keyword = AudioSourceTrackMatcher.keyword(for: track)
         async let apple = try? AppleCatalogLookup.search(keyword)
-        async let netease = try? MusicAPI.search(keyword, type: .songs, limit: 12)
+        let canSearchNetEase = !rescue.sourceRequiresAccount && !rescue.sourceNetworkRefusal
+        async let netease = canSearchNetEase ? (try? MusicAPI.search(keyword, type: .songs, limit: 12)) : nil
         var enabledSources = SettingsManager.shared.enableUnblock ? SettingsManager.shared.enabledAudioSourceIDs : []
-        if track.appleCatalogID != nil || track.appleLibraryID != nil { enabledSources.remove(.pyncmd) }
+        if rescue.sourceRequiresAccount || rescue.sourceNetworkRefusal {
+            enabledSources.formIntersection([.audius])
+        } else if track.appleCatalogID != nil || track.appleLibraryID != nil {
+            enabledSources.remove(.pyncmd)
+        }
         let providerIDs = enabledSources
         async let alternative = UnblockService.resolve(track, enabledSources: providerIDs, excluding: [])
         var matches: [RescueMatch] = []
         for result in await apple ?? [] {
             guard !rescue.appleAccessFailure, let candidate = result.track, candidate.id != track.id else { continue }
-            let verified = Self.rescueMatches(track: track, isrc: rescue.isrc, candidate: candidate, candidateISRC: result.isrc)
+            let verified = Self.rescueMatches(track: track, candidate: candidate)
             matches.append(RescueMatch(track: candidate, source: "Apple Music", verified: verified))
         }
-        for candidate in (await netease)?.songs ?? [] where candidate.id != track.id {
-            let verified = Self.rescueMatches(track: track, isrc: rescue.isrc, candidate: candidate, candidateISRC: nil)
+        for candidate in (await netease)?.songs ?? [] where !rescue.sourceRequiresAccount
+            && !rescue.sourceNetworkRefusal && candidate.id != track.id {
+            let verified = Self.rescueMatches(track: track, candidate: candidate)
             matches.append(RescueMatch(track: candidate, source: "NetEase Cloud Music", verified: verified))
         }
         if let stream = (await alternative).source {
@@ -252,23 +253,10 @@ final class PlayerService: ObservableObject {
         return matches.sorted { $0.verified && !$1.verified }
     }
 
-    private static func rescueMatches(track: Track, isrc: String?, candidate: Track, candidateISRC: String?) -> Bool {
+    private static func rescueMatches(track: Track, candidate: Track) -> Bool {
         guard track.durationMS > 0, candidate.durationMS > 0,
               abs(candidate.durationMS - track.durationMS) <= 2_000 else { return false }
-        if let isrc, let candidateISRC, isrc.uppercased() != candidateISRC.uppercased() { return false }
         return AudioSourceTrackMatcher.matches(track: track, title: candidate.name, artist: candidate.artistNames, durationMS: candidate.durationMS)
-    }
-
-    private func recordHapticsISRC(_ code: String?, generation: Int) {
-        recordingISRC = code
-        guard #available(iOS 18, *), let code, !code.isEmpty else { return }
-        MAMusicHapticsManager.shared.checkHapticTrackAvailabilityForMedia(matchingCode: code) { [weak self] available in
-            Task { @MainActor in
-                guard let self, self.resolveGeneration == generation, self.recordingISRC == code else { return }
-                self.supportsTrackHaptics = available && MAMusicHapticsManager.shared.isActive
-                if available { NowPlayingManager.shared.setMusicHapticsRecording(code) }
-            }
-        }
     }
 
     func setStudioRate(_ rate: Float) {
@@ -428,31 +416,14 @@ final class PlayerService: ObservableObject {
     private var appleCatalogIDForRescue: String?
     private var appleAccessFailure = false
     private var sourceNetworkRefusal = false
+    private var sourceRequiresAccount = false
     private var appleAttempt = -1
-    private var applePlayer: MPMusicPlayerController = MPMusicPlayerController.applicationMusicPlayer
-    private let catalogPlayer = ApplicationMusicPlayer.shared
-    private var usesCatalogPlayer = false
-
-    private var applePlaybackState: MPMusicPlaybackState {
-        guard usesCatalogPlayer else { return applePlayer.playbackState }
-        switch catalogPlayer.state.playbackStatus {
-        case .playing: return .playing
-        case .paused: return .paused
-        case .stopped: return .stopped
-        case .interrupted: return .interrupted
-        case .seekingForward: return .seekingForward
-        case .seekingBackward: return .seekingBackward
-        @unknown default: return .interrupted
-        }
-    }
-
+    private let applePlayer = MPMusicPlayerController.applicationQueuePlayer
     private var applePlaybackTime: TimeInterval {
-        get { usesCatalogPlayer ? catalogPlayer.playbackTime : applePlayer.currentPlaybackTime }
-        set {
-            if usesCatalogPlayer { catalogPlayer.playbackTime = newValue }
-            else { applePlayer.currentPlaybackTime = newValue }
-        }
+        get { applePlayer.currentPlaybackTime }
+        set { applePlayer.currentPlaybackTime = newValue }
     }
+
     /// Why the last playback URL request failed, when it failed in transit
     /// or the service refused it, rather than answering with no URL. Named
     /// in the 无法播放 toast, as on macOS (#209).
@@ -695,19 +666,7 @@ final class PlayerService: ObservableObject {
             return
         } else if appleTransport {
             isPlaying = true
-            if usesCatalogPlayer {
-                let generation = resolveGeneration
-                Task {
-                    do { try await catalogPlayer.play() }
-                    catch {
-                        guard generation == resolveGeneration, appleTransport, usesCatalogPlayer else { return }
-                        let failure = error as NSError
-                        appleFailure = "MusicKit resume: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
-                        isPlaying = false
-                        ToastCenter.shared.show(appleFailure ?? "Apple Music could not resume.")
-                    }
-                }
-            } else { applePlayer.play() }
+            applePlayer.play()
         } else if engine.currentItem == nil {
             // Restored session: re-resolve the source.
             startPlaying(track, resumeAt: progress)
@@ -730,10 +689,7 @@ final class PlayerService: ObservableObject {
 
     func pause() {
         cancelCrossfade()
-        if appleTransport {
-            if usesCatalogPlayer { catalogPlayer.pause() }
-            else { applePlayer.pause() }
-        }
+        if appleTransport { applePlayer.pause() }
         engine.pause()
         isPlaying = false
         AudioSpectrum.shared.reset()
@@ -1084,11 +1040,9 @@ final class PlayerService: ObservableObject {
         appleCatalogIDForRescue = track.appleCatalogID
         appleAccessFailure = false
         sourceNetworkRefusal = false
+        sourceRequiresAccount = false
         stallCheck?.cancel()
         lyricPreparation?.cancel()
-        availableAudioFormats = []
-        supportsTrackHaptics = false
-        recordingISRC = nil
         currentTrack = track
         playbackAccountID = AccountStore.shared.profile?.userId
         progress = resumeAt
@@ -1224,6 +1178,11 @@ final class PlayerService: ObservableObject {
             do {
                 let candidate = try await MusicAPI.songURLRetrying(ids: [track.id], level: level).first
                 if data == nil { data = candidate }
+                if candidate?.code == 301 {
+                    lastRefusalCode = 301
+                    sourceRequiresAccount = true
+                    break
+                }
                 if candidate?.code == -460 {
                     sourceNetworkRefusal = true
                     lastRefusalCode = -460
@@ -1237,6 +1196,15 @@ final class PlayerService: ObservableObject {
                 guard generation == resolveGeneration, !Task.isCancelled else { return }
                 lastResolveFailure = error.localizedDescription
                 Self.resolveLog.error("Playback URL for \(track.id) failed: \(String(describing: error))")
+                if let apiError = error as? MusicAPIError {
+                    switch apiError {
+                    case .needLogin, .http(401):
+                        sourceRequiresAccount = true
+                    default:
+                        break
+                    }
+                    if sourceRequiresAccount { break }
+                }
                 if let apiError = error as? MusicAPIError,
                    case .business(let code, let message) = apiError,
                    code == -460 || message?.contains("网络环境存在风险") == true {
@@ -1259,7 +1227,7 @@ final class PlayerService: ObservableObject {
             lastRefusalCode = code
         }
 
-        if sourceNetworkRefusal,
+        if sourceNetworkRefusal || sourceRequiresAccount,
            let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
             await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
             return
@@ -1296,11 +1264,7 @@ final class PlayerService: ObservableObject {
     private func stopAppleTransport() {
         appleMonitor?.cancel()
         appleMonitor = nil
-        if appleTransport {
-            if usesCatalogPlayer { catalogPlayer.stop() }
-            else { applePlayer.stop() }
-        }
-        usesCatalogPlayer = false
+        if appleTransport { applePlayer.stop() }
         appleTransport = false
         appleMeterURL = nil
         appleTempo = 0
@@ -1324,30 +1288,19 @@ final class PlayerService: ObservableObject {
         return true
     }
 
-    private func resolveAppleProvider(_ track: Track, generation: Int, resumeAt: Double, mediaPlayerRetry: Bool = false) async -> Bool {
+    private func resolveAppleProvider(_ track: Track, generation: Int, resumeAt: Double) async -> Bool {
         guard (track.appleCatalogID != nil || track.appleLibraryID != nil || SettingsManager.shared.appleProviderEnabled),
-              mediaPlayerRetry || appleAttempt != generation,
+              appleAttempt != generation,
               resolveGeneration == generation, isPlaying else { return false }
         appleAttempt = generation
         do {
-            let current = MusicAuthorization.currentStatus
-            let permission = current == .notDetermined ? await MusicAuthorization.request() : current
+            let permission = await AppleCatalogLookup.mediaLibraryAuthorization()
             guard generation == resolveGeneration, isPlaying else { return false }
             guard permission == .authorized else {
                 appleFailure = "Allow SosyMix to access Media & Apple Music in iPhone Settings."
                 return false
             }
-            let libraryItem: MPMediaItem?
-            if let libraryID = track.appleLibraryID {
-                libraryItem = MPMediaItem.libraryItem(libraryID)
-            } else if let catalogID = track.appleCatalogID {
-                // PlaybackStoreID is not a reliably filterable MediaPlayer property.
-                // Catalog results go directly through the store queue.
-                _ = catalogID
-                libraryItem = nil
-            } else {
-                libraryItem = nil
-            }
+            let libraryItem = track.appleLibraryID.flatMap { MPMediaItem.libraryItem($0) }
             if let item = libraryItem, !item.hasProtectedAsset, let url = item.assetURL {
                 let asset = AVURLAsset(url: url)
                 if (try? await asset.load(.isPlayable)) == true {
@@ -1363,8 +1316,7 @@ final class PlayerService: ObservableObject {
             }
             var resolvedCatalogID = track.appleCatalogID
             let playbackQueue: MPMusicPlayerQueueDescriptor
-            applePlayer = MPMusicPlayerController.applicationMusicPlayer
-            if let libraryID = track.appleLibraryID, let item = MPMediaItem.libraryItem(libraryID) {
+            if let item = libraryItem {
                 let queue = MPMusicPlayerMediaItemQueueDescriptor(itemCollection: MPMediaItemCollection(items: [item]))
                 queue.startItem = item
                 playbackQueue = queue
@@ -1390,113 +1342,28 @@ final class PlayerService: ObservableObject {
                 playbackQueue = queue
             }
             engine.pause()
-            var catalogStartError: String?
-            var catalogTokenFailed = false
-            if !mediaPlayerRetry, let id = resolvedCatalogID, libraryItem == nil {
-                do {
-                    let subscription = try await MusicSubscription.current
-                    guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
-                    guard subscription.canPlayCatalogContent else {
-                        appleFailure = "MusicKit reports no catalog playback access for this app. Check the Apple Music subscription and signing App ID."
-                        return false
-                    }
-                    let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
-                    let song = try await request.response().items.first
-                    guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
-                    guard let song else {
-                        throw URLError(.resourceUnavailable)
-                    }
-                    catalogPlayer.stop()
-                    catalogPlayer.queue = ApplicationMusicPlayer.Queue(for: [song], startingAt: song)
-                    catalogPlayer.state.repeatMode = MusicPlayer.RepeatMode.none
-                    catalogPlayer.state.shuffleMode = MusicPlayer.ShuffleMode.off
-                    usesCatalogPlayer = true
-                    appleTransport = true
-                    guard await waitForLyrics(generation: generation) else { return false }
-                    try await catalogPlayer.play()
-                    guard generation == resolveGeneration else { return false }
-                    guard isPlaying, !Task.isCancelled else {
-                        stopAppleTransport()
-                        return false
-                    }
-                    if resumeAt > 0 { applePlaybackTime = resumeAt }
-                    if let length = song.duration, length > 0 {
-                        duration = length
-                        NowPlayingManager.shared.updateMetadata(for: track, duration: length)
-                    }
-                    availableAudioFormats = (song.audioVariants ?? []).compactMap { variant in
-                        switch variant {
-                        case .lossless: "Lossless"
-                        case .highResolutionLossless: "Hi-Res Lossless"
-                        case .dolbyAtmos: "Dolby Atmos"
-                        default: nil
-                        }
-                    }
-                    recordHapticsISRC(song.isrc, generation: generation)
-                } catch {
-                    guard generation == resolveGeneration else { return false }
-                    stopAppleTransport()
-                    guard isPlaying, !Task.isCancelled else { return false }
-                    let failure = error as NSError
-                    catalogTokenFailed = failure.domain == "MusicKit.MusicTokenRequestError"
-                    catalogStartError = "MusicKit: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
-                }
-            }
-            if !usesCatalogPlayer {
+            applePlayer.stop()
+            applePlayer.repeatMode = .none
+            applePlayer.shuffleMode = .off
+            applePlayer.setQueue(with: playbackQueue)
+            do {
+                try await applePlayer.prepareToPlay()
+            } catch {
+                guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
                 applePlayer.stop()
-                applePlayer.setQueue(with: playbackQueue)
-                do { try await applePlayer.prepareToPlay() }
-                catch {
-                    guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
-                    applePlayer.stop()
-                    // Retry via the application queue controller with a fresh queue.
-                    // The two controllers share Apple's playback service, so this
-                    // cannot repair a recording that the service itself refuses.
-                    applePlayer = MPMusicPlayerController.applicationQueuePlayer
-                    applePlayer.stop()
-                    if let id = resolvedCatalogID, track.appleLibraryID == nil {
-                        applePlayer.setQueue(with: [id])
-                    } else {
-                        applePlayer.setQueue(with: playbackQueue)
-                    }
-                    do { try await applePlayer.prepareToPlay() }
-                    catch {
-                        guard generation == resolveGeneration else { return false }
-                        applePlayer.stop()
-                        await AppleMatchCache.shared.forget(track)
-                        if let catalogStartError {
-                            let failure = error as NSError
-                            appleAccessFailure = catalogTokenFailed
-                                && failure.domain == "MPMusicPlayerControllerErrorDomain" && failure.code == 6
-                            appleFailure = "\(catalogStartError); MediaPlayer: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
-                            if appleAccessFailure, let id = resolvedCatalogID,
-                               await playExactLocalAppleCopy(track, catalogID: id, generation: generation, resumeAt: resumeAt) {
-                                return true
-                            }
-                            return false
-                        }
-                        throw error
-                    }
+                let failure = error as NSError
+                appleAccessFailure = failure.domain == "MPMusicPlayerControllerErrorDomain" && failure.code == 6
+                appleFailure = "iOS MediaPlayer: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
+                if let id = resolvedCatalogID,
+                   await playExactLocalAppleCopy(track, catalogID: id, generation: generation, resumeAt: resumeAt) {
+                    return true
                 }
-                guard generation == resolveGeneration, isPlaying else { return false }
-                appleTransport = true
-                engine.pause()
-                applePlayer.repeatMode = .none
-                if resumeAt > 0 { applePlaybackTime = resumeAt }
-                guard await waitForLyrics(generation: generation) else { return false }
-                applePlayer.play()
+                return false
             }
-            guard generation == resolveGeneration, isPlaying, !Task.isCancelled else { return false }
+            guard await waitForLyrics(generation: generation) else { return false }
             appleTransport = true
-            if !usesCatalogPlayer, let id = resolvedCatalogID {
-                Task {
-                    let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
-                    if let song = try? await request.response().items.first, generation == resolveGeneration, appleTransport,
-                       let code = song.isrc, !code.isEmpty {
-                        recordHapticsISRC(code, generation: generation)
-                    }
-                }
-            }
+            if resumeAt > 0 { applePlaybackTime = resumeAt }
+            applePlayer.play()
             unblockSource = "Apple Music"
             isTrial = false
             servedQuality = nil
@@ -1511,12 +1378,12 @@ final class PlayerService: ObservableObject {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 33_333_333)
                     guard !Task.isCancelled, let self, self.appleTransport, self.resolveGeneration == generation else { return }
-                    let state = self.applePlaybackState
+                    let state = self.applePlayer.playbackState
                     if state == .playing {
                         if !hasPlayed {
                             NowPlayingManager.shared.updateElapsed(self.applePlaybackTime, rate: 1)
                         }
-                        if !hasPlayed, !self.usesCatalogPlayer, let item = self.applePlayer.nowPlayingItem {
+                        if !hasPlayed, let item = self.applePlayer.nowPlayingItem {
                             if item.playbackDuration > 0 {
                                 self.duration = item.playbackDuration
                                 NowPlayingManager.shared.updateMetadata(for: track, duration: item.playbackDuration)
@@ -1538,7 +1405,7 @@ final class PlayerService: ObservableObject {
                             self.updateLyricsCursor(at: seconds)
                         }
                     } else if hasPlayed && (state == .stopped || state == .paused) {
-                        let itemDuration = self.usesCatalogPlayer ? 0 : (self.applePlayer.nowPlayingItem?.playbackDuration ?? 0)
+                        let itemDuration = self.applePlayer.nowPlayingItem?.playbackDuration ?? 0
                         let length = itemDuration > 0 ? itemDuration : self.duration
                         let nearEnd = length.isFinite && length > 0 && lastPosition >= max(0, length - 1.5)
                         // MediaPlayer may pause rather than stop at the end of a single-item queue.
@@ -1561,11 +1428,8 @@ final class PlayerService: ObservableObject {
                         startupTicks += 1
                         if startupTicks >= 360 {
                             self.appleFailure = "Apple Music could not start playback. Check your subscription and this song’s availability."
-                            let retryMediaPlayer = self.usesCatalogPlayer
                             self.appleMonitor = nil
                             self.stopAppleTransport()
-                            if retryMediaPlayer,
-                               await self.resolveAppleProvider(track, generation: generation, resumeAt: resumeAt, mediaPlayerRetry: true) { return }
                             guard self.resolveGeneration == generation, self.isPlaying else { return }
                             self.handleUnplayable(track)
                             return
@@ -1589,7 +1453,6 @@ final class PlayerService: ObservableObject {
         let live = livePlaybackTime
         let position = max(progress, live.isFinite ? live : progress)
         let reason = appleFailure ?? lastResolveFailure ?? lastRefusalCode.map { "Source response: \($0)" }
-        let isrc = recordingISRC
         pause()
         stopAppleTransport()
         engine.replaceCurrentItem(with: nil)
@@ -1597,9 +1460,9 @@ final class PlayerService: ObservableObject {
         progress = position
         NowPlayingManager.shared.updateElapsed(position, rate: 0)
         persistState()
-        sourceRescue = SourceRescue(track: track, position: position, reason: reason, isrc: isrc,
+        sourceRescue = SourceRescue(track: track, position: position, reason: reason,
                                   appleCatalogID: appleCatalogIDForRescue, appleAccessFailure: appleAccessFailure,
-                                  sourceNetworkRefusal: sourceNetworkRefusal)
+                                  sourceNetworkRefusal: sourceNetworkRefusal, sourceRequiresAccount: sourceRequiresAccount)
         showNowPlaying = true
     }
 

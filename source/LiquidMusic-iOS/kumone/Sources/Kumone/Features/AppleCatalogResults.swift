@@ -1,6 +1,5 @@
 #if os(iOS)
 import SwiftUI
-import MusicKit
 import MediaPlayer
 
 struct AppleResult: Identifiable {
@@ -9,7 +8,6 @@ struct AppleResult: Identifiable {
     let artist: String
     let durationMS: Int
     let artwork: URL?
-    var isrc: String? = nil
     var track: Track? {
         guard let number = Int(id), number > 0 else { return nil }
         return Track(appleID: -number, catalog: id, library: nil, title: title, artist: artist,
@@ -44,28 +42,16 @@ enum AppleCatalogLookup {
         let results: [Entry]
     }
 
-    @MainActor private static var nextMusicKitAttempt = Date.distantPast
-    @MainActor private static var savedCountry: (code: String, expires: Date)?
-    @MainActor private static func countryCode() async -> String {
-        if let savedCountry, savedCountry.expires > Date() { return savedCountry.code }
-        let code = (try? await MusicDataRequest.currentCountryCode) ?? Locale.current.region?.identifier ?? "TR"
-        savedCountry = (code, Date().addingTimeInterval(300))
-        return code
+    @MainActor static func mediaLibraryAuthorization() async -> MPMediaLibraryAuthorizationStatus {
+        let status = MPMediaLibrary.authorizationStatus()
+        guard status == .notDetermined else { return status }
+        return await withCheckedContinuation { continuation in
+            MPMediaLibrary.requestAuthorization { continuation.resume(returning: $0) }
+        }
     }
 
     @MainActor static func search(_ term: String) async throws -> [AppleResult] {
-        if MusicAuthorization.currentStatus == .authorized, Date() >= nextMusicKitAttempt {
-            do {
-                var request = MusicCatalogSearchRequest(term: term, types: [Song.self])
-                request.limit = 25
-                let response = try await request.response()
-                return response.songs.map { AppleResult(id: $0.id.rawValue, title: $0.title, artist: $0.artistName, durationMS: Int(($0.duration ?? 0) * 1000),
-                                                        artwork: $0.artwork?.url(width: 1280, height: 1280), isrc: $0.isrc) }
-            } catch { try Task.checkCancellation(); nextMusicKitAttempt = Date().addingTimeInterval(60) }
-        }
-        // Resigned builds can lack MusicKit developer-token provisioning.
-        // Apple's public store index returns Apple catalog IDs for native playback.
-        let country = await countryCode()
+        let country = Locale.current.region?.identifier ?? "TR"
         var url = URLComponents(string: "https://itunes.apple.com/search")!
         url.queryItems = ["term": term, "country": country, "media": "music", "entity": "song", "limit": "25"]
             .map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -131,12 +117,6 @@ struct AppleCatalogResults: View {
         starting = true
         Task { @MainActor in
             defer { starting = false }
-            let status = MusicAuthorization.currentStatus == .notDetermined
-                ? await MusicAuthorization.request() : MusicAuthorization.currentStatus
-            guard status == .authorized else {
-                message = "Allow Apple Music access in Settings to play songs."
-                return
-            }
             let queue = results.compactMap(\.track)
             PlayerService.shared.play(tracks: queue.isEmpty ? [selected] : queue, source: .none, startAt: selected)
             PlayerService.shared.showNowPlaying = true

@@ -16,7 +16,7 @@ struct SourceRescueView: View {
                     if rescue.appleAccessFailure {
                         Text("Apple Music could not authorize playback in SosyMix.")
                             .font(.subheadline)
-                        Text("Try the same recording in Apple Music. If it plays there, check that the signed SosyMix App ID has MusicKit enabled.")
+                        Text("Open the same recording in Apple Music, or find another source to keep listening in SosyMix.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -26,6 +26,10 @@ struct SourceRescueView: View {
                         Text("Try again later or choose a matching recording from another source.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                    }
+                    if rescue.sourceRequiresAccount {
+                        Text("NetEase requires an account for this recording. Try another source to keep listening without signing in.")
+                            .font(.subheadline)
                     }
                     if let reason = rescue.reason {
                         DisclosureGroup("Error details") {

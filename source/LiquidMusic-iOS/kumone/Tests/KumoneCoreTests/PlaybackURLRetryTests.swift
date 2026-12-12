@@ -47,6 +47,27 @@ struct PlaybackURLRetryTests {
         #expect(ScriptedProtocol.requests == 2)
     }
 
+    @Test func guestCanPlayARecordingOfferedWithoutAnAccount() async throws {
+        let guest = client([.body(Self.playable)])
+        #expect(!guest.isLoggedIn)
+        let data = try await MusicAPI.songURLRetrying(ids: [7], level: "standard", using: guest, retryDelay: .zero)
+        #expect(data.first?.url == "https://cdn.example/7.mp3")
+        #expect(ScriptedProtocol.requests == 1)
+    }
+
+    @Test func accountOnlyRecordingDoesNotRetryAsAnotherUser() async {
+        let guest = client([.body(#"{"code":301,"message":"need login"}"#), .body(Self.playable)])
+        do {
+            _ = try await MusicAPI.songURLRetrying(ids: [7], level: "standard", using: guest, retryDelay: .zero)
+            Issue.record("Expected an account-only response")
+        } catch MusicAPIError.needLogin {
+            #expect(ScriptedProtocol.requests == 1)
+            #expect(!guest.isLoggedIn)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
     @Test func aSecondFailureIsReported() async {
         let client = client([.fail(.networkConnectionLost), .fail(.networkConnectionLost)])
         await #expect(throws: (any Error).self) {

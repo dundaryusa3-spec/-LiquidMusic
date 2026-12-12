@@ -16,7 +16,6 @@
 #   KUMONE_TEAM_ID   Apple Developer team ID (required unless
 #                    ios/Config/TestFlight.local.xcconfig sets DEVELOPMENT_TEAM)
 #   KUMONE_BUNDLE_ID   Override the bundle ID with the registered App ID.
-#                      Enable MusicKit for that explicit App ID in Apple Developer.
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH
 #                    App Store Connect API key, used for automatic provisioning
 #                    and for --upload. Without it Xcode's signed-in account is used.
@@ -112,7 +111,7 @@ if [ "$PROFILE_TEAM" != "$TEAM_ID" ] || [ "$PROFILE_APP_ID" != "$SIGNED_APP_ID" 
   echo "error: archive, signing team, and explicit provisioning App ID do not match" >&2
   exit 2
 fi
-echo "==> Verified signed App ID $SIGNED_APP_ID. MusicKit catalog access must be verified on device."
+echo "==> Verified signed App ID $SIGNED_APP_ID. Apple Music playback must be verified on device."
 
 DESTINATION=export
 [ "$UPLOAD" -eq 1 ] && DESTINATION=upload

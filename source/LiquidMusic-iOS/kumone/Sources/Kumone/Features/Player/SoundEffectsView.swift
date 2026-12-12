@@ -195,13 +195,9 @@ private struct SoundEffectsContent: View {
                 Text("The output device and iOS determine spatialization. Loudness normalization estimates a −14 LUFS target for compatible stereo audio.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Audio Information") {
-                LabeledContent("Available on this track", value: studioPlayer.availableAudioFormats.isEmpty
-                    ? "Not reported" : studioPlayer.availableAudioFormats.joined(separator: ", "))
+                LabeledContent("Available on this track", value: "Not reported")
                 LabeledContent("Current playback", value: "Not reported")
                 LabeledContent("Source file", value: studioPlayer.actualAudioFormat)
-                if studioPlayer.supportsTrackHaptics {
-                    Label("Music Haptics active", systemImage: "waveform")
-                }
             }
             Section("Lyrics Pro") {
                 VStack(alignment: .leading) {
