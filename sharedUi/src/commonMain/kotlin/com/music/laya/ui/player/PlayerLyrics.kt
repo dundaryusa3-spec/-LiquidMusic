@@ -103,7 +103,6 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
@@ -126,7 +125,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
-import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -278,9 +276,6 @@ private const val PHASE_BEFORE = 0
 private const val PHASE_MOVING = 1
 private const val PHASE_AFTER = 2
 
-/** An instrumental break that is playing, so its fill is read off the clock. */
-private const val GAP_RUNNING = -1f
-
 /**
  * How far ahead of its first word the answering voice starts to open: far
  * enough that its words have faded in by the time the sweep reaches them.
@@ -348,18 +343,6 @@ private const val GROW_HEADROOM = 3f
 private val DUET_LANE = 44.dp
 
 /**
- * How tall a break stands while it is playing.
- *
- * Nothing when it is not: an interlude that held its row open all through the
- * verse either side of it left a hole in the list, and the panel scrolled past
- * empty space to get to the next thing sung. It opens as the singing stops and
- * closes again as it comes back, so the list only carries a break while there
- * is one.
- */
-private val GAP_ROW_HEIGHT = 40.dp
-private val GAP_ROW_SPACING = 16.dp
-
-/**
  * How the stack falls away either side of the line being sung.
  *
  * Indexed by distance from it. Far subtler than a linear ramp: the two lines
@@ -405,20 +388,6 @@ private const val INACTIVE_SCALE = 0.98f
 
 /** A line under a finger dips, the way a button does. */
 private const val PRESSED_SCALE = 0.96f
-
-/**
- * The break between verses, counted out rather than marked.
- *
- * Sized off the same 34sp the lines are set in, so a break sits in the list at
- * the weight of the words either side of it. [GAP_DOT_REST] is what an unlit
- * dot still shows: enough to say how many are coming, not enough to be read as
- * already counted.
- */
-private const val GAP_DOTS = 3
-private val GAP_DOT_SIZE = 13.dp
-private val GAP_DOT_GAP = 5.dp
-private const val GAP_DOT_REST = 0.25f
-private const val GAP_REST_SCALE = 0.76f
 
 /** How long the panel takes to settle on a new line, and how far ahead it starts. */
 private const val SCROLL_LEAD_MIN_MS = 350L
@@ -595,16 +564,7 @@ internal fun CurrentLyricStrip(
             derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue } }
         }
         val current = lines.getOrNull(index)
-        val instrumental = current == null || current.isGap
-        val firstSung = remember(lines) { lines.indexOfFirst { !it.isGap } }
-        val intro = instrumental && firstSung >= 0 && index < firstSung
-        val introLines = stringArrayResource(Res.array.lyrics_intro_lines)
-        val introLine = remember(trackKey) { introLines.random() }
-        activeText = when {
-            intro -> introLine
-            instrumental -> stringResource(Res.string.instrumental)
-            else -> current.text
-        }
+        activeText = current?.takeUnless { it.isGap }?.text.orEmpty()
         stripRtl = isRtl(activeText)
     }
 
@@ -2369,103 +2329,42 @@ internal fun LyricsPanel(
                 label = "lyricAlpha",
             )
             if (line.isGap) {
-                // A break counts itself out rather than being marked: three
-                // dots lighting in turn across the interlude, so a long one
-                // reads as time running down instead of a symbol parked on
-                // screen waiting for the singing to come back.
-                val until = lines.getOrNull(index + 1)?.timeMs ?: line.endMs
-                // How far through the break the song is, held at 0 before it and
-                // 1 after: the dots read the clock only while it is running, so
-                // a break that is not playing never redraws — see SweptLyricLine.
-                val gapFill = remember(line, until, clock) {
-                    derivedStateOf(structuralEqualityPolicy()) {
-                        val now = clock.longValue
-                        when {
-                            now <= line.timeMs -> 0f
-                            now >= until -> 1f
-                            else -> GAP_RUNNING
-                        }
-                    }
-                }
-                // The row itself opens and closes with the break, so the list
-                // carries no dead space through the verses either side of it —
-                // which is also what stops the panel scrolling past a hole to
-                // reach the next line that is actually sung.
-                val swell by animateFloatAsState(
-                    targetValue = if (isActive) 1f else 0f,
-                    animationSpec = tween(
-                        durationMillis = if (isActive) 400 else 350,
-                        easing = LYRIC_EASING,
-                    ),
-                    label = "gapSwell",
-                )
-                val instrumental = stringResource(Res.string.instrumental)
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                        .height((GAP_ROW_HEIGHT + GAP_ROW_SPACING) * swell)
-                        .clipToBounds(),
-                ) {
-                Box(
-                    modifier = Modifier
-                        .blur(blur, BlurredEdgeTreatment.Unbounded)
-                        .clip(RoundedCornerShape(10.dp))
-                        // A gap is nothing to pick, so it only ever seeks — and
-                        // not even that while a pick is open, where a stray tap
-                        // in the silence would jump the song.
-                        .clickable(enabled = isSynced && !picking) { onSeekToLine(line.timeMs) }
-                        // Matches the inset every sung line carries, so the
-                        // rhythm of the list doesn't break at a break.
-                        .padding(GLOW_ROOM)
-                        .size(
-                            width = GAP_DOT_SIZE * 3 + GAP_DOT_GAP * 2,
-                            height = GAP_DOT_SIZE,
+                if (isActive) {
+                    Box(Modifier.fillMaxWidth().height(42.dp).padding(horizontal = GLOW_ROOM),
+                        contentAlignment = Alignment.CenterStart) {
+                        Icon(
+                            imageVector = LayaIcons.MusicNote,
+                            contentDescription = stringResource(Res.string.instrumental),
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
-                        .graphicsLayer {
-                            val grow = GAP_REST_SCALE + (1f - GAP_REST_SCALE) * swell
-                            scaleX = grow
-                            scaleY = grow
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            alpha = lineAlpha * swell
-                        }
-                        .drawBehind {
-                            // Read here rather than in composition: the fill
-                            // moves every frame, and this way a break costs a
-                            // redraw of three circles, not a recomposition.
-                            val span = (until - line.timeMs).coerceAtLeast(1L)
-                            val through = gapFill.value.takeUnless { it == GAP_RUNNING }
-                                ?: ((clock.longValue - line.timeMs).toFloat() / span).coerceIn(0f, 1f)
-                            val radius = GAP_DOT_SIZE.toPx() / 2f
-                            val stride = (GAP_DOT_SIZE + GAP_DOT_GAP).toPx()
-                            repeat(GAP_DOTS) { dot ->
-                                // Each dot owns its share of the break and
-                                // fills across it, so they light left to right.
-                                val lit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
-                                drawCircle(
-                                    color = Color.White.copy(
-                                        alpha = GAP_DOT_REST + (1f - GAP_DOT_REST) * lit,
-                                    ),
-                                    radius = radius,
-                                    center = Offset(radius + dot * stride, size.height / 2f),
-                                )
-                            }
-                        }
-                        .semantics { contentDescription = instrumental },
-                )
+                    }
+                } else {
+                    Spacer(Modifier.height(0.dp))
                 }
             } else {
                 val alignEnd = duet && line.alignment == LyricAlignment.End
+                val occurrence = remember(lines, index) {
+                    val label = line.text.trim()
+                    1 + (index - 1 downTo 0).takeWhile {
+                        !lines[it].isGap && lines[it].text.trim().equals(label, ignoreCase = true)
+                    }.count()
+                }
+                if (occurrence > 1) {
+                    Text("x$occurrence", Modifier.padding(start = GLOW_ROOM, top = 2.dp),
+                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
+                }
                 val style = if (isSynced) {
                     MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 34.sp,
-                        lineHeight = 41.sp,
+                        fontSize = 29.sp,
+                        lineHeight = 36.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                     )
                 } else {
                     MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 30.sp,
-                        lineHeight = 38.sp,
+                        fontSize = 26.sp,
+                        lineHeight = 33.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                     )
@@ -3062,30 +2961,7 @@ private fun CurrentLyricLine(
         derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue } }
     }
     val current = lines.getOrNull(index)
-    // Before the first line, and through instrumental breaks, show the note.
-    val instrumental = current == null || current.isGap
-    // Everything ahead of the first sung line is the intro — LRC files open on a
-    // bare [00:00.00] gap, so that stretch is gap lines rather than nothing.
-    val firstSung = remember(lines) { lines.indexOfFirst { !it.isGap } }
-    val intro = instrumental && firstSung >= 0 && index < firstSung
-    // The intro gets one of the slang lines; mid-song breaks stay plain.
-    val introLines = stringArrayResource(Res.array.lyrics_intro_lines)
-    // `stringArrayResource` may return a new array on every recomposition.
-    // Keying this selection to that array made the intro copy change whenever
-    // the playback clock recomposed the strip. Pick it once for this track.
-    val introLine = remember(trackKey) { introLines.random() }
-    // The strip is one line and switches the moment the next one is due, so
-    // the answering vocal — where there is one — has nowhere to go: showing
-    // it would mean either cutting it short when the next line arrives or
-    // holding the strip back and leaving a gap before the next line's own
-    // words appear. [LyricsPanel] has the room to draw it properly; here it
-    // is simply left off, same as before this line had a bracket in it.
-    val text = when {
-        intro -> introLine
-        instrumental -> stringResource(Res.string.instrumental)
-        else -> current.text
-    }
-
+    val text = current?.takeUnless { it.isGap }?.text.orEmpty()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
 
     // Content-based RTL: drive the row's layout direction from the active lyric's
@@ -3102,15 +2978,6 @@ private fun CurrentLyricLine(
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
     ) {
-        if (instrumental) {
-            Icon(
-                imageVector = LayaIcons.MusicNote,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-        }
         AnimatedContent(
             targetState = Triple(index, current, text),
             transitionSpec = {
@@ -3135,7 +3002,10 @@ private fun CurrentLyricLine(
         ) { (_, lineItem, lineText) ->
             val itemInstrumental = lineItem == null || lineItem.isGap
             val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
-            if (swept != null) {
+            if (itemInstrumental) {
+                Icon(LayaIcons.MusicNote, contentDescription = stringResource(Res.string.instrumental),
+                    tint = Color.White, modifier = Modifier.size(16.dp))
+            } else if (swept != null) {
                 SweptLyricLine(
                     line = swept,
                     clock = clock,
@@ -3150,7 +3020,7 @@ private fun CurrentLyricLine(
                     text = lineText,
                     style = voiceStyle(
                         MaterialTheme.typography.titleMedium.copy(
-                            color = if (itemInstrumental) Color.White.copy(alpha = 0.5f) else Color.White
+                            color = Color.White
                         ),
                         lineText,
                         alignEnd = false,

@@ -374,6 +374,8 @@ object TrackMatcher {
         val versions = mutableSetOf<String>()
         val context = mutableSetOf<String>()
         var text = normalize(raw)
+            .replace(Regex("""\bultra[\s-]+slowed\b"""), "ultraslowed")
+            .replace(Regex("""\bsuper[\s-]+slowed\b"""), "superslowed")
 
         // Bracketed asides, innermost first: "(From "Satyamev Jayate")",
         // "[Official Audio]", "(Live at Wembley)".
@@ -870,7 +872,7 @@ object TrackMatcher {
         "vocals", "vocal", "acapella", "acappella", "backing", "stems", "stem",
         "cover", "demo", "reprise", "remake", "rework", "extended", "edit",
         "version", "mix", "dub", "vip", "session", "sessions",
-        "sped", "slowed", "reverb", "nightcore", "lofi", "orchestral", "symphonic",
+        "sped", "slowed", "ultraslowed", "superslowed", "reverb", "nightcore", "lofi", "orchestral", "symphonic",
         "part", "pt", "chapter",
         // Non-Latin spellings of the same takes. Without these a `カバー` or
         // `カラオケ` row carries no version marker and scores as the original.

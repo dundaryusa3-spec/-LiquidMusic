@@ -170,6 +170,7 @@ fun HomeScreen(
      * there every shelf is the ordinary row.
      */
     leadHero: Boolean = true,
+    continueListening: (@Composable () -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     /** Home's dials and mood chips (ported from Melo); null draws Home without them. */
@@ -284,6 +285,9 @@ fun HomeScreen(
         ) {
             if (title != null && !pinnedTitle) {
                 item { HomeTitle(title, refreshing, { pullState.distanceFraction }) }
+            }
+            continueListening?.let { section ->
+                item(key = "continue-listening") { section() }
             }
             if (!signedIn && onSignIn != null) {
                 item {

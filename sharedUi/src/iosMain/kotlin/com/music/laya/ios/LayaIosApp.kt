@@ -311,6 +311,13 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
     val signedIn by IosAuth.signedIn.collectAsState()
     val account by IosAuth.account.collectAsState()
     var showLogin by remember { mutableStateOf(false) }
+    val appleSignedIn by SosyAppleAccount.signedIn.collectAsState()
+    LaunchedEffect(showLogin) {
+        if (showLogin) {
+            showLogin = false
+            SosyAppleAccount.native?.open()
+        }
+    }
     // The source being verified, and its row: closed without a session, the switch goes back off.
     var verifying by remember { mutableStateOf<Pair<com.music.laya.data.sources.lossless.LosslessProvider, String>?>(null) }
     val spotifyConnected = AppSettings.spotifySpdcToken.collectAsState().value.isNotBlank()
@@ -1327,11 +1334,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                         contentPadding = PaddingValues(top = 56.dp, bottom = barHeight),
                                     )
                                     IosPage.Account -> IosAccountPage(
-                                        signedIn = signedIn,
-                                        account = account,
                                         onSignIn = { showLogin = true },
-                                        // Removes the login in use; the next one takes over.
-                                        onSignOut = { scope.launch { IosAuth.activeAccountId.value?.let { IosAuth.remove(it) } } },
                                         onSpotify = { if (spotifyConnected) stack = stack + IosPage.Spotify else showSpotifyLogin = true },
                                         onSpotifyDisconnect = { scope.launch { IosSpotify.signOut() } },
                                         contentPadding = PaddingValues(top = 56.dp, bottom = barHeight),
@@ -1389,7 +1392,12 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                                 contentPadding = noPadding,
                                 title = stringResource(Res.string.listen_now),
                                 signedIn = signedIn,
-                                onSignIn = { showLogin = true },
+                                onSignIn = null,
+                                continueListening = if (player.hasRestoredTrack && song != null) ({
+                                    androidx.compose.material3.TextButton(onClick = { player.setPlaying(true) }) {
+                                        androidx.compose.material3.Text("Continue Listening · ${song.title}")
+                                    }
+                                }) else null,
                                 currentSong = song,
                                 isPlaying = player.isPlaying,
                                 onLoadMore = ::loadMoreHome,
@@ -1744,11 +1752,12 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                         exit = slideOutVertically { it },
                     ) {
                         OnboardingScreen(
-                            signedIn = signedIn,
+                            signedIn = appleSignedIn,
                             initialName = "",
                             onNameChosen = {}, // Phase 6: Listen Together nickname
                             onSignIn = { showLogin = true },
                             onFinish = AppSettings::setOnboardingComplete,
+                            useAppleSignIn = true,
                         )
                     }
 
@@ -2075,7 +2084,7 @@ fun LayaIosApp(engine: AudioEngine, onStatusBarLight: (Boolean) -> Unit = {}) {
                             }
                         }
                     }
-                    if (showLogin) IosLoginScreen(onClose = { showLogin = false })
+                    player.rescue?.let { rescue -> SosyRescueDialog(player, rescue) }
                     verifying?.let { (provider, configId) ->
                         IosLosslessVerifyScreen(provider, onClose = {
                             if (!provider.session.verified.value) SourceRegistry.setEnabled(configId, false)

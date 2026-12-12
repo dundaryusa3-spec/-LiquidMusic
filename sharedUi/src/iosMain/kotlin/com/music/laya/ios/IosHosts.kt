@@ -201,7 +201,7 @@ private object IosPlayerSettings : PlayerSettingsSource {
     override val lyricsBlur get() = AppSettings.lyricsBlur
     // The listener's own offset alone, as Android: the lyrics are looked up by the playing copy's length, so they
     // are timed to it, and shifting them by its distance from YouTube's cut put them off.
-    override val lyricsOffsetMs: StateFlow<Int> get() = AppSettings.lyricsOffsetMs
+    override val lyricsOffsetMs: StateFlow<Int> get() = IosTrackLyricsOffset.offset
     override val lyricsSourceOrder get() = AppSettings.lyricsSourceOrder
     override val meteredConnection get() = AppSettings.meteredConnection
     override val preferUsbDac get() = AppSettings.preferUsbDac
@@ -222,6 +222,6 @@ private object IosPlayerSettings : PlayerSettingsSource {
     override val versionAlignmentInProgress get() = AppSettings.versionAlignmentInProgress
 
     override fun setLastPlayerScreen(value: LastPlayerScreen) = AppSettings.setLastPlayerScreen(value)
-    override fun setLyricsOffsetMs(value: Int) = AppSettings.setLyricsOffsetMs(value)
+    override fun setLyricsOffsetMs(value: Int) = IosTrackLyricsOffset.set(value)
     override fun setReverbEnabled(value: Boolean) = AppSettings.setReverbEnabled(value)
 }

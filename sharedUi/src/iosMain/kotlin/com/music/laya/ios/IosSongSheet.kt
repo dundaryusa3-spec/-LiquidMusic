@@ -255,6 +255,18 @@ internal fun IosSongInfoPage(song: Song, palette: ArtworkPalette, onBack: () -> 
     Column(Modifier.fillMaxWidth()) {
         PageHeader(stringResource(Res.string.song_info), listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "), palette, onBack)
         val unavailable = stringResource(Res.string.song_info_unavailable)
+        val live by com.music.laya.data.NerdStats.current.collectAsState()
+        val playback = live?.takeIf { it.mediaId == song.videoId }
+        val measured = playback?.let { state ->
+            listOfNotNull(com.music.laya.data.NerdStats.codecLabel(state.mimeType), state.sampleRateHz?.let { "$it Hz" },
+                state.bitDepth?.let { "$it-bit" }).joinToString(" · ").ifBlank { null }
+        }
+        Text("Playback Details", Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.titleSmall)
+        InfoRow("Source", playback?.sourceName ?: "Not reported", palette)
+        InfoRow("Current playback", measured ?: "Not reported", palette)
+        InfoRow("Source format", playback?.claimed?.summary ?: "Not reported", palette)
+
         listOf(
             Res.string.song_info_album to (info?.album ?: song.albumName),
             Res.string.song_info_release_date to (info?.releaseDate ?: info?.releaseYear),

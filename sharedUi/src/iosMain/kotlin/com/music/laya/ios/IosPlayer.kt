@@ -164,6 +164,81 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     var isLoading by mutableStateOf(false); private set
     var durationMs by mutableStateOf(0L); private set
     val position = PlaybackPosition()
+    var rescue by mutableStateOf<PlaybackRescue?>(null); private set
+    val hasRestoredTrack: Boolean get() = pendingMs != null && rescue == null && song != null
+
+    data class PlaybackRescue(val song: Song, val at: Long, val durationMs: Long, val reason: String, val failedSource: String?)
+    data class RescueCandidate(val name: String, val stream: SourceStream, val canResume: Boolean)
+
+    private fun showRescue(track: Song, reason: String) {
+        if (song?.videoId != track.videoId) return
+        val at = (pendingMs ?: position.positionMs).coerceAtLeast(0)
+        val failedSource = playingOpened?.takeIf { it.first == track.videoId }?.second?.sourceConfigId
+        rescue = PlaybackRescue(track, at, durationMs, reason, failedSource)
+        nextJob?.cancel()
+        engine.clearNext()
+        pauseOut()
+        handing = false
+        isLoading = false
+        isPlaying = false
+        pendingMs = at
+        saveState()
+    }
+
+    fun retryRescue() {
+        val active = rescue ?: return
+        recoverCount = 0
+        start(index, active.at)
+    }
+
+    fun dismissRescue() { rescue = null }
+
+    fun skipRescue() {
+        rescue = null
+        next()
+    }
+
+    suspend fun findRescueSource(active: PlaybackRescue): RescueCandidate? {
+        if (rescue !== active || active.song.isVideo || IosCast.active) return null
+        val target = TrackMatcher.targetOf(active.song)
+        val seconds = (active.durationMs / 1000).toInt().takeIf { it > 0 } ?: target.durationSec
+        val sources = SourceRegistry.activeForPlayback().filter {
+            it.configId != active.failedSource && it.kind != SourceKind.YOUTUBE
+        }
+        val answer = withContext(ioDispatcher) {
+            withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) {
+                SourceResolver.bestAcross(sources, target.copy(durationSec = seconds),
+                    SourceResolver.requestForNow(), waitForAll = true, requireSharedArtist = true)
+            }
+        } ?: return null
+        val (provider, stream) = answer
+        val length = stream.durationSec
+        return RescueCandidate(provider.displayName, stream, seconds != null && length != null &&
+            kotlin.math.abs(seconds - length) <= 2)
+    }
+
+    fun playRescueSource(active: PlaybackRescue, candidate: RescueCandidate) {
+        if (rescue !== active || song?.videoId != active.song.videoId || IosCast.active) return
+        startJob?.cancel()
+        isLoading = true
+        startJob = scope.launch {
+            try {
+                val opened = withContext(ioDispatcher) { fromSource(candidate.stream) }
+                if (rescue !== active || song?.videoId != active.song.videoId) return@launch
+                rescue = null
+                pendingMs = null
+                val at = if (candidate.canResume) active.at else 0L
+                position.report(at)
+                hand(active.song, opened, next = false)
+                if (at > 0) engine.seekTo(at)
+                preResolveNext()
+                saveState()
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                showRescue(active.song, "The selected source could not prepare this recording.")
+            }
+        }
+    }
     /** The track playing comes from a source ranked above YouTube (the player menu offers "Revert to original"). */
     var playingFromSource by mutableStateOf(false); private set
     /** A hand-asked "Upgrade quality" lookup is running (the menu row waits). */
@@ -201,7 +276,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     /** Entry ids of the upcoming tracks as they were before Shuffle, so turning it off can restore them. */
     private var preShuffle = emptyList<String?>()
     /** Set while a restored track sits paused and unloaded; the first play loads it and seeks here. */
-    private var pendingMs: Long? = null
+    private var pendingMs by mutableStateOf<Long?>(null)
     private var lastSavedAt = 0L
     private val party = IosPartySync(scope, this)
 
@@ -453,6 +528,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     fun togglePlayPause() = setPlaying(!isPlaying)
     fun setPlaying(play: Boolean) {
         if (party.handleLockedPlayPause(play)) return
+        if (play && rescue != null) { retryRescue(); return }
         val at = pendingMs
         if (!play) { cancelAutoMixVisual(); pauseOut() } else if (at != null) start(index, at) else resumeOut()
         party.onLocalIntent()
@@ -1067,6 +1143,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         AppSettings.smartTransitionWindow.value = null
         AppSettings.smartAnalysis.value = SmartAnalysis()
         transitionAtMs = -1
+        rescue = null
         // A track starting: what the last one's versions were playing is no longer wanted.
         versionOpened.clear()
         val song = queue.getOrNull(i) ?: return
@@ -1093,8 +1170,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
                     if (it is kotlinx.coroutines.CancellationException) return@onFailure
                     println("IosPlayer: ${it.message ?: it}")
                     if (it is StreamResolver.PermanentlyUnplayableException) {
-                        isLoading = false
-                        IosPlayerHost.showMessage(Res.string.couldnt_play_song, song.title)
+                        showRescue(song, "The source could not play this recording.")
                     } else recover(song, it.message ?: "resolve failed", 0)
                 }
                 .onSuccess { if (fromMs > 0) engine.seekTo(fromMs); announce(); preResolveNext(); topUpAutoplay() }
@@ -1102,6 +1178,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     }
 
     private fun announce() {
+        IosTrackLyricsOffset.select(song?.videoId)
         Karaoke.trackChanged(song?.videoId) // karaoke is per song, as on Android
         bindKaraoke()
         // Sized for the lock screen, which shows the cover up to its full width: the track's own
@@ -1379,22 +1456,10 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
     override fun onError(message: String, httpStatus: Int) {
         println("IosPlayer: $message ($httpStatus)")
         val failed = song ?: run { isLoading = false; return }
-        // Android's PlaybackFallback: a source that failed after being picked is not asked again, YouTube plays instead.
-        if (!offSite.remove(failed.videoId)) return recover(failed, "$message ($httpStatus)", httpStatus)
-        val via = NerdStats.exactSourceFor(failed.videoId) ?: "source"
-        TrackLog.w("Laya", "$via failed to play: $message ($httpStatus), falling back to YouTube", about = failed.videoId)
-        NerdStats.clearDeclared(failed.videoId)
-        val at = position.positionMs
-        upgradeJob?.cancel()
-        startJob = scope.launch {
-            runCatching {
-                val id = withContext(ioDispatcher) { youtubeSeedFor(failed) } ?: error("no YouTube match for ${failed.title}")
-                val o = withContext(ioDispatcher) { youtube(id) }
-                if (song?.videoId != failed.videoId) return@launch
-                hand(failed, o, next = false)
-                if (at > 0) engine.seekTo(at)
-                preResolveNext()
-            }.onFailure { isLoading = false; println("IosPlayer: YouTube fallback failed: ${it.message ?: it}") }
+        if (offSite.remove(failed.videoId)) {
+            showRescue(failed, if (httpStatus > 0) "The current source stopped responding (HTTP $httpStatus)." else "The current source stopped responding.")
+        } else {
+            recover(failed, "$message ($httpStatus)", httpStatus)
         }
     }
 
@@ -1416,10 +1481,7 @@ class IosPlayer(private val engine: AudioEngine, private val scope: CoroutineSco
         if (durationMs > 0 && at >= durationMs - 3_000) { TrackLog.d("Laya", "broke at the end ($reason); moving on", about = failed.videoId); return onEnded() }
         if (++recoverCount > MAX_RECOVERIES) {
             TrackLog.w("Laya", "gave up after $MAX_RECOVERIES retries: $reason", about = failed.videoId)
-            isLoading = false
-            isPlaying = false
-            pendingMs = at // Play tries again from here
-            IosPlayerHost.showMessage(Res.string.couldnt_play_song, failed.title)
+            showRescue(failed, if (httpStatus > 0) "The source stopped playback (HTTP $httpStatus)." else "Playback stopped before the recording ended.")
             return
         }
         TrackLog.w("Laya", "playback broke ($reason); retry $recoverCount at ${at} ms", about = failed.videoId)

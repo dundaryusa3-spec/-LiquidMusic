@@ -120,7 +120,6 @@ fun MainViewController(engine: AudioEngine, cast: CastNative, onStatusBarLight: 
     DetailExtras.host = IosDetailHost
     IosSpotify.restore()
     com.music.laya.playback.smart.AnalysisLog.install { m, e -> println("Analysis: $m ${e ?: ""}") }
-    IosAuth.restore() // Keychain session -> Innertube, before the first request
     AppUi.install(IosAppUiHost)
     SettingsExtras.host = IosSettingsHost
     PlayerPlatform.install(IosPlayerHost)
