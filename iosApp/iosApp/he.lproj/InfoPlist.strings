@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Sosy מאזינה דרך המיקרופון כשמחפשים בקול או מזהים שיר שמתנגן בקרבת מקום.";
+"NSSpeechRecognitionUsageDescription" = "Sosy הופכת את מה שאתם אומרים לחיפוש שירים, אמנים, אלבומים ופלייליסטים.";
+"NSPhotoLibraryAddUsageDescription" = "Sosy שומרת את כרטיסי ה-Replay והמילים בספריית התמונות שלכם כשאתם מקישים על שמירה.";
+"NSLocalNetworkUsageDescription" = "Sosy מוצאת מכשירי Chromecast ורמקולי Google Cast ברשת ה-Wi-Fi שלכם כדי שתוכלו להשמיע בהם מוזיקה.";

@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Sesle arama yaptığında veya yakında çalan bir şarkıyı tanıdığında Sosy mikrofon üzerinden dinler.";
+"NSSpeechRecognitionUsageDescription" = "Sosy söylediklerini şarkı, sanatçı, albüm ve çalma listesi aramasına dönüştürür.";
+"NSPhotoLibraryAddUsageDescription" = "Kaydet’e dokunduğunda Sosy, Replay ve şarkı sözü kartlarını fotoğraf kitaplığına kaydeder.";
+"NSLocalNetworkUsageDescription" = "Sosy, müzik çalabilmen için Wi-Fi ağındaki Chromecast ve Google Cast hoparlörlerini bulur.";

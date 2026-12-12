@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Sosy lắng nghe qua micrô khi bạn tìm kiếm bằng giọng nói hoặc nhận diện bài hát đang phát gần đó.";
+"NSSpeechRecognitionUsageDescription" = "Sosy chuyển lời bạn nói thành tìm kiếm bài hát, nghệ sĩ, album và danh sách phát.";
+"NSPhotoLibraryAddUsageDescription" = "Sosy lưu thẻ Replay và lời bài hát vào thư viện ảnh khi bạn nhấn Lưu.";
+"NSLocalNetworkUsageDescription" = "Sosy tìm các thiết bị Chromecast và loa Google Cast trên Wi-Fi của bạn để bạn có thể phát nhạc trên đó.";

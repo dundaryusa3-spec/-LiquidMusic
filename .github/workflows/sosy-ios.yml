@@ -1,0 +1,58 @@
+name: Sosy iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/sosy-laya']
+    paths:
+      - 'iosApp/**'
+      - 'shared/**'
+      - 'sharedUi/**'
+      - 'app/src/main/assets/**'
+      - 'native/**'
+      - 'scripts/build-ios-ipa.sh'
+      - '.github/workflows/sosy-ios.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sosy-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      ANDROID_HOME: /nonexistent
+      ANDROID_SDK_ROOT: /nonexistent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: sosy-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.gradle.kts', 'gradle/libs.versions.toml') }}
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          cd iosApp && xcodegen generate
+      - name: Build and check IPA
+        run: |
+          chmod +x gradlew
+          bash scripts/build-ios-ipa.sh 1.9.8
+          unzip -tq build/Sosy-1.9.8-ios.ipa
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' \
+            build/ipa/Payload/Sosy.app/Info.plist | grep -Fx Sosy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sosy-iOS
+          path: build/Sosy-1.9.8-ios.ipa
+          if-no-files-found: error
+          compression-level: 0
