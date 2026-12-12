@@ -20,7 +20,8 @@ esac
 
 xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration "$configuration" \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd \
-  MARKETING_VERSION="$V" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+  MARKETING_VERSION="$V" ENABLE_DEBUG_DYLIB=NO \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 
 APP=build/dd/Build/Products/${configuration}-iphoneos/Sosy.app
 find "$APP" -type d -empty -delete
