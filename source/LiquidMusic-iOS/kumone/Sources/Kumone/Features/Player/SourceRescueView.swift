@@ -13,11 +13,30 @@ struct SourceRescueView: View {
                 Section {
                     Text(rescue.track.name).font(.headline)
                     Text(rescue.track.artistNames).foregroundStyle(.secondary)
+                    if rescue.appleAccessFailure {
+                        Text("Apple Music could not authorize playback in SosyMix.")
+                            .font(.subheadline)
+                        Text("Try the same recording in Apple Music. If it plays there, check that the signed SosyMix App ID has MusicKit enabled.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if rescue.sourceNetworkRefusal {
+                        Text("NetEase Cloud Music declined this playback request for the current network.")
+                            .font(.subheadline)
+                        Text("Try again later or choose a matching recording from another source.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     if let reason = rescue.reason {
-                        Text(reason).font(.footnote).foregroundStyle(.secondary)
+                        DisclosureGroup("Error details") {
+                            Text(reason).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Section {
+                    if let url = rescue.appleMusicURL {
+                        Link("Open in Apple Music", destination: url)
+                    }
                     Button("Retry") { player.retrySource() }
                     Button("Find another source") {
                         searching = true

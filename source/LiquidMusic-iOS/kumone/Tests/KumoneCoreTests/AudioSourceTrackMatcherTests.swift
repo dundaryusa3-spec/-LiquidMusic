@@ -48,6 +48,13 @@ struct AudioSourceTrackMatcherTests {
         ))
     }
 
+    @Test func reaperDoesNotMatchAnotherRecordingWithTheSameTitle() throws {
+        let track = try makeTrack(name: "REAPER", artist: "INTERWORLD", durationMS: 170_000)
+        #expect(!AudioSourceTrackMatcher.matches(
+            track: track, title: "REAPER", artist: "铁痕电台-MSR / Crywolf / YMIR", durationMS: 170_000
+        ))
+    }
+
     private func makeTrack(name: String, artist: String, durationMS: Int) throws -> Track {
         let data = Data(
             """

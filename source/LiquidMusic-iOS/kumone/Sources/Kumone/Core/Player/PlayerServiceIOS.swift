@@ -192,6 +192,14 @@ final class PlayerService: ObservableObject {
         let position: TimeInterval
         let reason: String?
         let isrc: String?
+        let appleCatalogID: String?
+        let appleAccessFailure: Bool
+        let sourceNetworkRefusal: Bool
+
+        var appleMusicURL: URL? {
+            guard let appleCatalogID, UInt64(appleCatalogID) != nil else { return nil }
+            return URL(string: "https://music.apple.com/song/\(appleCatalogID)")
+        }
     }
 
     struct RescueMatch: Identifiable {
@@ -229,7 +237,7 @@ final class PlayerService: ObservableObject {
         async let alternative = UnblockService.resolve(track, enabledSources: providerIDs, excluding: [])
         var matches: [RescueMatch] = []
         for result in await apple ?? [] {
-            guard let candidate = result.track, candidate.id != track.id else { continue }
+            guard !rescue.appleAccessFailure, let candidate = result.track, candidate.id != track.id else { continue }
             let verified = Self.rescueMatches(track: track, isrc: rescue.isrc, candidate: candidate, candidateISRC: result.isrc)
             matches.append(RescueMatch(track: candidate, source: "Apple Music", verified: verified))
         }
@@ -417,6 +425,9 @@ final class PlayerService: ObservableObject {
     private var appleTransport = false
     private var appleMonitor: Task<Void, Never>?
     private var appleFailure: String?
+    private var appleCatalogIDForRescue: String?
+    private var appleAccessFailure = false
+    private var sourceNetworkRefusal = false
     private var appleAttempt = -1
     private var applePlayer: MPMusicPlayerController = MPMusicPlayerController.applicationMusicPlayer
     private let catalogPlayer = ApplicationMusicPlayer.shared
@@ -1070,6 +1081,9 @@ final class PlayerService: ObservableObject {
             releaseCurrentPlaybackResources()
         }
         sourceRescue = nil
+        appleCatalogIDForRescue = track.appleCatalogID
+        appleAccessFailure = false
+        sourceNetworkRefusal = false
         stallCheck?.cancel()
         lyricPreparation?.cancel()
         availableAudioFormats = []
@@ -1215,26 +1229,20 @@ final class PlayerService: ObservableObject {
                     if candidate.freeTrialInfo == nil { break }
                 }
             } catch {
-            guard generation == resolveGeneration else { return }
-            if !(error is CancellationError) {
+                guard generation == resolveGeneration, !Task.isCancelled else { return }
                 lastResolveFailure = error.localizedDescription
                 Self.resolveLog.error("Playback URL for \(track.id) failed: \(String(describing: error))")
-            }
-            // A download covers a request that died on the network. Anything
-            // else goes on below: a cached copy, then third-party sources.
-            if ConnectivityFailure.matches(error) {
-                if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
+                if let apiError = error as? MusicAPIError,
+                   case .business(let code, let message) = apiError,
+                   code == -460 || message?.contains("网络环境存在风险") == true {
+                    sourceNetworkRefusal = true
+                    break
+                }
+                if ConnectivityFailure.matches(error),
+                   let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
                     await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
                     return
                 }
-                guard generation == resolveGeneration else { return }
-                if usesOfflineQueue {
-                    if cacheEnabled, await loadFallbackCache(for: track, generation: generation, allowsUnblock: allowsUnblock, resumeAt: resumeAt) { return }
-                    guard generation == resolveGeneration else { return }
-                    unavailableOffline(track, generation: generation)
-                    return
-                }
-            }
             }
         }
         guard generation == resolveGeneration else { return }
@@ -1345,6 +1353,7 @@ final class PlayerService: ObservableObject {
                 }
                 guard generation == resolveGeneration, isPlaying, !catalogID.isEmpty else { return false }
                 resolvedCatalogID = catalogID
+                appleCatalogIDForRescue = catalogID
                 let queue = MPMusicPlayerStoreQueueDescriptor(storeIDs: [catalogID])
                 queue.startItemID = catalogID
                 if resumeAt > 0 { queue.setStartTime(resumeAt, forItemWithStoreID: catalogID) }
@@ -1352,6 +1361,7 @@ final class PlayerService: ObservableObject {
             }
             engine.pause()
             var catalogStartError: String?
+            var catalogTokenFailed = false
             if !mediaPlayerRetry, let id = resolvedCatalogID, libraryItem == nil {
                 do {
                     let subscription = try await MusicSubscription.current
@@ -1398,6 +1408,7 @@ final class PlayerService: ObservableObject {
                     stopAppleTransport()
                     guard isPlaying, !Task.isCancelled else { return false }
                     let failure = error as NSError
+                    catalogTokenFailed = failure.domain == "MusicKit.MusicTokenRequestError"
                     catalogStartError = "MusicKit: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
                 }
             }
@@ -1425,6 +1436,8 @@ final class PlayerService: ObservableObject {
                         await AppleMatchCache.shared.forget(track)
                         if let catalogStartError {
                             let failure = error as NSError
+                            appleAccessFailure = catalogTokenFailed
+                                && failure.domain == "MPMusicPlayerControllerErrorDomain" && failure.code == 6
                             appleFailure = "\(catalogStartError); MediaPlayer: \(failure.localizedDescription) [\(failure.domain): \(failure.code)]"
                             return false
                         }
@@ -1550,7 +1563,9 @@ final class PlayerService: ObservableObject {
         progress = position
         NowPlayingManager.shared.updateElapsed(position, rate: 0)
         persistState()
-        sourceRescue = SourceRescue(track: track, position: position, reason: reason, isrc: isrc)
+        sourceRescue = SourceRescue(track: track, position: position, reason: reason, isrc: isrc,
+                                  appleCatalogID: appleCatalogIDForRescue, appleAccessFailure: appleAccessFailure,
+                                  sourceNetworkRefusal: sourceNetworkRefusal)
         showNowPlaying = true
     }
 
